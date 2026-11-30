@@ -5,6 +5,7 @@ import { watch } from './services/watch';
 import { DEMO_SCENARIOS } from './demo/demoScenarios.js';
 import type { UserDatabase } from './storage/userDatabase';
 import { calculateStatistics, flushTelemetryQueue, type ModeStatistics, type RequestStatistic, type StatisticsSummary } from './statistics';
+import { mountFoxAnimation } from './services/foxAnimation';
 
 const WatchModel = lazy(() => import('./components/WatchModel'));
 
@@ -147,6 +148,7 @@ function StatisticsSummaryView({ title, stats, local = false, filtered = false }
 
 export default function Landing() {
   const heroRef = useRef<HTMLElement>(null);
+  const foxRef = useRef<HTMLDivElement>(null);
   const statisticsRef = useRef<HTMLElement>(null);
   const heroProgressRef = useRef(0);
   const [watchStatus, setWatchStatus] = useState(watch.status);
@@ -164,6 +166,14 @@ export default function Landing() {
   const [globalBusy, setGlobalBusy] = useState(true);
   const [globalError, setGlobalError] = useState('');
   const localUsage = localRecords && calculateStatistics(localRecords, selectedRequest || undefined);
+
+  useEffect(() => {
+    const host = foxRef.current;
+    if (!host) return;
+    const animation = mountFoxAnimation(host, landed => { host.style.zIndex = landed ? '2' : '0'; });
+    animation.replay();
+    return () => animation.destroy();
+  }, []);
 
   const connected = watch.connected;
   const connectionStage = watchStatus.startsWith('Requesting')
@@ -365,6 +375,7 @@ export default function Landing() {
             />
           </Suspense>
         </div>
+        <div className="hero-fox" ref={foxRef} aria-hidden="true" />
         <div className="hero-copy">
           <h1 id="landing-title">Cue</h1>
           <p>Endless possibilities</p>

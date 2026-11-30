@@ -69,6 +69,7 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
 .hero-watch {
   position: absolute;
   inset: 0;
+  z-index: 1;
   opacity: calc(1 - var(--hero-progress, 0));
   will-change: opacity;
 }
@@ -84,6 +85,8 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
   opacity: calc(var(--intro-sunrise, 0) * (1 - var(--intro-daylight, 0)));
 }
 .watch-model-hero { z-index: 1; }
+.hero-fox { position: absolute; z-index: 0; left: 5%; bottom: 8%; width: clamp(150px, 24vw, 300px); height: clamp(150px, 24vw, 300px); --fox-x: 58vw; --fox-y: -48vh; pointer-events: none; }
+.hero-fox svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .hero-copy { position: relative; z-index: 1; width: 40%; color: rgb(calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0)))); pointer-events: none; }
 .hero-copy h1 { margin: 0; font-size: clamp(5rem, 12vw, 12rem); font-weight: 500; letter-spacing: -0.085em; line-height: 0.9; }
 .hero-copy p { margin: 20px 0 0; font-size: clamp(1.45rem, 3vw, 3rem); letter-spacing: -0.045em; }
@@ -266,6 +269,7 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
     padding: 24px 20px;
   }
   .hero-copy { position: absolute; bottom: 62%; left: 0; width: 100%; padding: 0 20px; text-align: center; }
+  .hero-fox { bottom: 5%; left: 50%; width: clamp(130px, 38vw, 220px); height: clamp(130px, 38vw, 220px); --fox-x: -50%; --fox-y: -58vh; }
   .hero-copy h1 { font-size: clamp(3.75rem, 15vw, 7rem); }
   .hero-copy p { margin-top: 10px; font-size: clamp(1.1rem, 4.5vw, 2rem); }
   .landing-demo {
