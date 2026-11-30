@@ -149,9 +149,11 @@ function StatisticsSummaryView({ title, stats, local = false, filtered = false }
 export default function Landing() {
   const heroRef = useRef<HTMLElement>(null);
   const foxRef = useRef<HTMLDivElement>(null);
+  const foxAnimationRef = useRef<ReturnType<typeof mountFoxAnimation>>();
   const statisticsRef = useRef<HTMLElement>(null);
   const heroProgressRef = useRef(0);
   const [watchStatus, setWatchStatus] = useState(watch.status);
+  const [heroScreenVisible, setHeroScreenVisible] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installed, setInstalled] = useState(false);
@@ -170,9 +172,17 @@ export default function Landing() {
   useEffect(() => {
     const host = foxRef.current;
     if (!host) return;
-    const animation = mountFoxAnimation(host, landed => { host.style.zIndex = landed ? '2' : '0'; });
-    animation.replay();
-    return () => animation.destroy();
+    const animation = mountFoxAnimation(host, stage => {
+      host.style.zIndex = stage === 'jump' ? '3' : '2';
+      if (stage === 'screen') setHeroScreenVisible(false);
+      else if (stage === 'jump' || stage === 'landed') setHeroScreenVisible(true);
+      heroRef.current?.classList.toggle('hero-intro-landed', stage === 'landed');
+    });
+    foxAnimationRef.current = animation;
+    return () => {
+      animation.destroy();
+      foxAnimationRef.current = undefined;
+    };
   }, []);
 
   const connected = watch.connected;
@@ -185,13 +195,29 @@ export default function Landing() {
         : watchStatus === 'Watch disconnected'
           ? 'Disconnected'
           : connected ? 'Connected' : 'Ready to connect';
+  const connectionError = watchStatus.replace(/^Connection failed:\s*/, '');
+  const screenError = /cancel|requestdevice|notfound/i.test(connectionError)
+    ? 'No watch selected'
+    : /timed?\s*out/i.test(connectionError)
+      ? 'Connection timed out'
+      : /bluetooth.*unavailable|web bluetooth/i.test(connectionError)
+        ? 'Bluetooth unavailable'
+        : /security|permission|not allowed/i.test(connectionError)
+          ? 'Allow Bluetooth access'
+          : /gatt|connect/i.test(connectionError)
+            ? 'Could not connect'
+            : 'Try again';
   const screenTitle = installing
     ? 'Installing Cue'
     : installed
       ? 'Cue installed'
       : connected
         ? 'Connected'
-        : connectionStage === 'Ready to connect' ? 'Cue' : connectionStage;
+        : connectionStage === 'Ready to connect'
+          ? 'Cue'
+          : connectionStage === 'Requesting Bluetooth'
+            ? 'Choose watch'
+            : connectionStage;
   const screenBody = installing
     ? installStatus || 'Installing the Cue watch app.'
     : installed
@@ -201,14 +227,14 @@ export default function Landing() {
         : connectionStage === 'Ready to connect'
           ? 'Connect watch'
           : connectionStage === 'Requesting Bluetooth'
-            ? 'Select your Bangle.js 2'
+            ? 'Select Bangle.js 2'
             : connectionStage === 'Connecting'
-              ? 'Connecting to the watch'
-          : connectionStage === 'Connection failed'
-            ? watchStatus.replace(/^Connection failed:\s*/, '')
-            : connectionStage === 'Disconnected'
-              ? 'Reconnect to continue'
-              : 'Please wait';
+              ? 'Connecting…'
+              : connectionStage === 'Connection failed'
+                ? screenError
+                : connectionStage === 'Disconnected'
+                  ? 'Reconnect to continue'
+                  : 'Please wait';
   const screenAction = installing
     ? undefined
     : installed
@@ -360,6 +386,13 @@ export default function Landing() {
     else if (!connecting && watch.bluetoothAvailable) void connectWatch();
   }
 
+  function startHeroFox() {
+    const animation = foxAnimationRef.current;
+    if (!animation) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) animation.settle();
+    else animation.start();
+  }
+
   return <main className="landing">
     <div className="landing-stage">
       <section className="landing-hero" ref={heroRef} aria-labelledby="landing-title">
@@ -367,18 +400,19 @@ export default function Landing() {
           <Suspense fallback={<WatchModelFallback />}>
             <WatchModel
               mode="hero"
-              title="Cue"
-              message="Connect watch"
-              action="Tap to connect"
+              title={heroScreenVisible ? 'Cue' : ''}
+              message={heroScreenVisible ? 'Connect watch' : ''}
+              action={heroScreenVisible ? 'Tap to connect' : undefined}
               onScreenAction={activateWatchScreen}
               scrollProgressRef={heroProgressRef}
+              onIntroStart={startHeroFox}
+              onScreenQuad={(quad, bounds) => foxAnimationRef.current?.trackScreen(quad, bounds)}
             />
           </Suspense>
         </div>
         <div className="hero-fox" ref={foxRef} aria-hidden="true" />
         <div className="hero-copy">
           <h1 id="landing-title">Cue</h1>
-          <p>Endless possibilities</p>
         </div>
       </section>
 

@@ -12,6 +12,10 @@
   text-rendering: optimizeLegibility;
 }
 
+@property --watch-shadow-x { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --watch-shadow-y { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --watch-shadow-opacity { syntax: "<number>"; inherits: true; initial-value: 0; }
+
 * { box-sizing: border-box; }
 
 html { min-width: 320px; scroll-behavior: smooth; }
@@ -84,12 +88,13 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
   background: linear-gradient(to top, #ffd18a 0%, #f77945 20%, #a6384f 42%, #24132e 68%, transparent 100%);
   opacity: calc(var(--intro-sunrise, 0) * (1 - var(--intro-daylight, 0)));
 }
+.hero-watch .watch-model-hero canvas { filter: drop-shadow(var(--watch-shadow-x, 0px) var(--watch-shadow-y, 0px) 0 rgba(255, 185, 0, var(--watch-shadow-opacity, 0))); }
 .watch-model-hero { z-index: 1; }
-.hero-fox { position: absolute; z-index: 0; left: 5%; bottom: 8%; width: clamp(150px, 24vw, 300px); height: clamp(150px, 24vw, 300px); --fox-x: 58vw; --fox-y: -48vh; pointer-events: none; }
-.hero-fox svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.hero-copy { position: relative; z-index: 1; width: 40%; color: rgb(calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0)))); pointer-events: none; }
+.hero-fox { position: absolute; z-index: 2; top: 0; left: 0; width: 512px; height: 512px; transform-origin: 0 0; visibility: hidden; pointer-events: none; }
+.hero-fox svg { position: absolute; top: 16.5%; left: 16.5%; display: block; width: 67%; height: 67%; overflow: visible; }
+.hero-copy { position: relative; z-index: 1; width: 40%; color: rgb(calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0)))); text-align: center; opacity: 0; transform: translateY(8vh); transition: opacity 180ms ease; pointer-events: none; }
+.landing-hero.hero-intro-landed .hero-copy { opacity: 1; }
 .hero-copy h1 { margin: 0; font-size: clamp(5rem, 12vw, 12rem); font-weight: 500; letter-spacing: -0.085em; line-height: 0.9; }
-.hero-copy p { margin: 20px 0 0; font-size: clamp(1.45rem, 3vw, 3rem); letter-spacing: -0.045em; }
 
 .watch-model { position: relative; width: 100%; height: 100%; min-height: 240px; }
 .watch-model canvas { display: block; width: 100%; height: 100%; }
@@ -268,10 +273,8 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
     min-height: 0;
     padding: 24px 20px;
   }
-  .hero-copy { position: absolute; bottom: 62%; left: 0; width: 100%; padding: 0 20px; text-align: center; }
-  .hero-fox { bottom: 5%; left: 50%; width: clamp(130px, 38vw, 220px); height: clamp(130px, 38vw, 220px); --fox-x: -50%; --fox-y: -58vh; }
+  .hero-copy { position: absolute; bottom: 62%; left: 0; width: 100%; padding: 0 20px; text-align: center; transform: translateY(6vh); }
   .hero-copy h1 { font-size: clamp(3.75rem, 15vw, 7rem); }
-  .hero-copy p { margin-top: 10px; font-size: clamp(1.1rem, 4.5vw, 2rem); }
   .landing-demo {
     grid-template-columns: 1fr;
     grid-template-rows: auto auto;

@@ -11,6 +11,7 @@ import {
   MeshStandardMaterial,
   Material,
   PerspectiveCamera,
+  PointLight,
   Raycaster,
   Scene,
   SRGBColorSpace,
@@ -19,6 +20,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { HERO_INTRO_TIMING } from '../services/foxAnimation';
 
 type WatchModelProps = {
   mode: 'hero' | 'demo';
@@ -28,9 +30,85 @@ type WatchModelProps = {
   onScreenAction: () => void;
   screenActionDisabled?: boolean;
   scrollProgressRef?: { current: number };
+  onIntroStart?: () => void;
+  onScreenQuad?: (quad: ScreenQuad, heroBounds: DOMRect) => void;
 };
 
 type DisplayText = Pick<WatchModelProps, 'title' | 'message' | 'action'>;
+
+type ScreenSurface = { mesh: Mesh; faces: [Vector3[], Vector3[]] };
+type ScreenQuad = [
+  { x: number; y: number },
+  { x: number; y: number },
+  { x: number; y: number },
+  { x: number; y: number },
+];
+
+function findScreenSurface(meshes: Mesh[]): ScreenSurface | undefined {
+  let best: ScreenSurface | undefined;
+  let bestArea = 0;
+  for (const mesh of meshes) {
+    const bounds = mesh.geometry.boundingBox ?? (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox);
+    if (!bounds) continue;
+    const size = bounds.getSize(new Vector3());
+    const dimensions = [size.x, size.y, size.z];
+    const normalAxis = dimensions.indexOf(Math.min(...dimensions)) as 0 | 1 | 2;
+    const area = dimensions[(normalAxis + 1) % 3] * dimensions[(normalAxis + 2) % 3];
+    if (area > bestArea) {
+      const positions = mesh.geometry.attributes.position;
+      const uvs = mesh.geometry.attributes.uv;
+      if (!positions || !uvs) continue;
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (let i = 0; i < uvs.count; i++) {
+        minU = Math.min(minU, uvs.getX(i));
+        maxU = Math.max(maxU, uvs.getX(i));
+        minV = Math.min(minV, uvs.getY(i));
+        maxV = Math.max(maxV, uvs.getY(i));
+      }
+      const uvCorners = [[minU, minV], [maxU, minV], [maxU, maxV], [minU, maxV]];
+      const faces = [bounds.min.getComponent(normalAxis), bounds.max.getComponent(normalAxis)].map(face => uvCorners.map(([u, v]) => {
+        let closest = 0;
+        let closestScore = Infinity;
+        for (let i = 0; i < positions.count; i++) {
+          const du = uvs.getX(i) - u;
+          const dv = uvs.getY(i) - v;
+          const coordinate = normalAxis === 0 ? positions.getX(i) : normalAxis === 1 ? positions.getY(i) : positions.getZ(i);
+          const depth = Math.abs(coordinate - face) / Math.max(dimensions[normalAxis], 1e-6);
+          const score = du * du + dv * dv + depth * depth;
+          if (score < closestScore) { closest = i; closestScore = score; }
+        }
+        return new Vector3().fromBufferAttribute(positions, closest);
+      }));
+      bestArea = area;
+      best = { mesh, faces: [faces[0], faces[1]] };
+    }
+  }
+  return best;
+}
+
+function projectScreenSurface(surface: ScreenSurface, camera: PerspectiveCamera, canvas: HTMLCanvasElement) {
+  const { mesh, faces } = surface;
+  let nearest: { depth: number; points: Array<{ x: number; y: number }> } | undefined;
+  const canvasBounds = canvas.getBoundingClientRect();
+  for (const face of faces) {
+    const points = face.map(corner => {
+      const position = mesh.localToWorld(corner.clone()).project(camera);
+      return {
+        x: canvasBounds.left + (position.x + 1) * canvasBounds.width / 2,
+        y: canvasBounds.top + (1 - position.y) * canvasBounds.height / 2,
+        depth: position.z,
+      };
+    });
+    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
+    if (!nearest || depth < nearest.depth) nearest = { depth, points };
+  }
+  if (!nearest) return undefined;
+  const quad: ScreenQuad = [nearest.points[0], nearest.points[1], nearest.points[2], nearest.points[3]];
+  return quad;
+}
 
 let modelAsset: Promise<Group> | undefined;
 
@@ -82,26 +160,59 @@ function drawDisplay(context: CanvasRenderingContext2D, display: DisplayText) {
   }
 }
 
-export default function WatchModel({ mode, title, message, action, onScreenAction, screenActionDisabled = false, scrollProgressRef }: WatchModelProps) {
+function drawBootDisplay(context: CanvasRenderingContext2D, pixelCanvas: HTMLCanvasElement, fade = 0) {
+  const { width, height } = context.canvas;
+  const brightness = Math.round(Math.max(0, Math.min(fade, 1)) * 255);
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = `rgb(${brightness}, ${brightness}, ${brightness})`;
+  context.fillRect(0, 0, width, height);
+  if (brightness === 255) return;
+
+  const pixelContext = pixelCanvas.getContext('2d');
+  if (!pixelContext) return;
+  pixelContext.clearRect(0, 0, pixelCanvas.width, pixelCanvas.height);
+  pixelContext.fillStyle = '#fff';
+  pixelContext.font = 'bold 12px monospace';
+  pixelContext.textAlign = 'center';
+  pixelContext.textBaseline = 'middle';
+  pixelContext.fillText('booting...', pixelCanvas.width / 2, pixelCanvas.height / 2);
+  context.imageSmoothingEnabled = false;
+  context.globalAlpha = 1 - fade;
+  context.drawImage(pixelCanvas, 0, 0, width, height);
+  context.globalAlpha = 1;
+  context.imageSmoothingEnabled = true;
+}
+
+export default function WatchModel({ mode, title, message, action, onScreenAction, screenActionDisabled = false, scrollProgressRef, onIntroStart, onScreenQuad }: WatchModelProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const displayRef = useRef<DisplayText>({ title, message, action });
   const displayCanvasRef = useRef<HTMLCanvasElement>();
   const displayTextureRef = useRef<CanvasTexture>();
+  const bootCanvasRef = useRef<HTMLCanvasElement>();
+  const heroIntroStartedRef = useRef(mode !== 'hero');
   const actionRef = useRef(onScreenAction);
+  const introStartRef = useRef(onIntroStart);
+  const screenQuadRef = useRef(onScreenQuad);
   const [modelError, setModelError] = useState('');
   displayRef.current = { title, message, action };
   actionRef.current = onScreenAction;
+  introStartRef.current = onIntroStart;
+  screenQuadRef.current = onScreenQuad;
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    heroIntroStartedRef.current = mode !== 'hero';
     let disposed = false;
     let frame = 0;
     let screenTexture: CanvasTexture | undefined;
+    let pixelBootCanvas: HTMLCanvasElement | undefined;
     let clonedScreenMaterials: Material[] = [];
     let smoothedBodyGeometries: Mesh['geometry'][] = [];
     let model: Group | undefined;
     let fitSize: Vector3 | undefined;
+    let screenSurface: ScreenSurface | undefined;
+    let introReadyAt: number | undefined;
     let introStart: number | undefined;
     let previousFrame: number | undefined;
     let hoverBlend = 0;
@@ -147,6 +258,8 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
     const sunriseLight = new DirectionalLight(0xff793e, 0);
     sunriseLight.position.set(-1, 2, 4);
     scene.add(sunriseLight);
+    const screenGlowLight = new PointLight(0xc8f2ff, 0, 2.5, 2);
+    modelGroup.add(screenGlowLight);
 
     const resize = () => {
       const { width, height } = host.getBoundingClientRect();
@@ -230,11 +343,35 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
         const delta = previousFrame === undefined ? 0 : Math.min((time - previousFrame) / 1000, 0.1);
         previousFrame = time;
         if (mode === 'hero') {
-          if (introStart === undefined) introStart = time;
-          const intro = reduceMotion ? 1 : Math.min((time - introStart) / 5500, 1);
-          const ease = intro * intro * (3 - 2 * intro);
+          if (introStart === undefined) {
+            if (introReadyAt === undefined) introReadyAt = time;
+            if (time - introReadyAt >= HERO_INTRO_TIMING.startDelay) {
+              introStart = time;
+              heroIntroStartedRef.current = true;
+              introStartRef.current?.();
+            }
+          }
+          const intro = introStart === undefined ? 0 : reduceMotion ? 1 : Math.min((time - introStart) / HERO_INTRO_TIMING.duration, 1);
+          const apex = (HERO_INTRO_TIMING.foxDelay + HERO_INTRO_TIMING.jump) / HERO_INTRO_TIMING.duration;
+          const smooth = (value: number) => value * value * (3 - 2 * value);
+          const leadIn = introReadyAt === undefined ? 0 : Math.min((time - introReadyAt) / HERO_INTRO_TIMING.startDelay, 1);
+          const initialEase = reduceMotion ? 0 : 0.012 * (introStart === undefined ? leadIn : 1);
+          if (introStart !== undefined && time - introStart < HERO_INTRO_TIMING.screenFade && pixelBootCanvas && displayCanvasRef.current) {
+            const fade = Math.min((time - introStart) / HERO_INTRO_TIMING.screenFade, 1);
+            const context = displayCanvasRef.current.getContext('2d');
+            if (context) {
+              drawBootDisplay(context, pixelBootCanvas, fade);
+              if (displayTextureRef.current) displayTextureRef.current.needsUpdate = true;
+            }
+          }
+          const screenGlowProgress = introStart === undefined ? 0 : Math.max(0, 1 - (time - introStart) / 350);
+          screenGlowLight.intensity = screenGlowProgress * 0.8;
+          const ease = intro < apex
+            ? initialEase + (0.06 - initialEase) * smooth(intro / apex)
+            : 0.06 + 0.94 * smooth((intro - apex) / (1 - apex));
           const daylight = Math.max(0, Math.min((intro - 0.48) / 0.52, 1));
-          const sunrise = Math.sin(Math.PI * intro);
+          const sunriseProgress = Math.max(0, (intro - 0.16) / 0.84);
+          const sunrise = Math.sin(Math.PI * sunriseProgress);
           hero?.style.setProperty('--intro-daylight', String(daylight));
           hero?.style.setProperty('--intro-sunrise', String(sunrise));
           const progress = reduceMotion ? 0 : scrollProgressRef?.current ?? 0;
@@ -244,8 +381,8 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
           modelGroup.position.x = -viewWidth * ((narrow ? 0 : 0.25) + 0.9 * progress) * ease;
           modelGroup.position.y = narrow ? -viewHeight * 0.17 * ease : 0;
           modelGroup.position.z = (camera.position.z - (fitSize?.z ?? 0) / 2) * 0.75 * (1 - ease);
-          modelGroup.rotation.x = -1.05 * (1 - ease);
-          modelGroup.rotation.z = -70 * Math.PI / 180 * progress;
+          modelGroup.rotation.x = -0.35 * (1 - ease);
+          modelGroup.rotation.z = 0.65 + 0.45 * (1 - ease) + (narrow ? 0.35 : 0) - 70 * Math.PI / 180 * progress;
           ambientLight.intensity = 0.35 + 1.35 * ease;
           keyLight.intensity = 0.35 + 2.05 * ease;
           fillLight.intensity = 0.2 + 0.8 * ease;
@@ -274,6 +411,10 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
           model.rotation.y = -0.55 * idle;
         }
         renderer.render(scene, camera);
+        if (mode === 'hero' && screenSurface && hero) {
+          const quad = projectScreenSurface(screenSurface, camera, renderer.domElement);
+          if (quad) screenQuadRef.current?.(quad, hero.getBoundingClientRect());
+        }
       }
     };
     frame = window.requestAnimationFrame(renderFrame);
@@ -295,7 +436,15 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
         screenCanvas.height = 512;
         const context = screenCanvas.getContext('2d');
         if (!context) throw new Error('Could not create the watch display canvas.');
-        drawDisplay(context, displayRef.current);
+        if (mode === 'hero') {
+          pixelBootCanvas = document.createElement('canvas');
+          pixelBootCanvas.width = 128;
+          pixelBootCanvas.height = 128;
+          bootCanvasRef.current = pixelBootCanvas;
+          drawBootDisplay(context, pixelBootCanvas);
+        } else {
+          drawDisplay(context, displayRef.current);
+        }
         const displayTexture = new CanvasTexture(screenCanvas);
         screenTexture = displayTexture;
         displayTexture.colorSpace = SRGBColorSpace;
@@ -318,6 +467,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
             clonedScreenMaterials.push(cloned);
             return cloned;
           });
+          screenSurface = findScreenSurface(screenMeshes);
           object.material = Array.isArray(object.material) ? materials : materials[0];
         });
         model.rotation.set(Math.PI / 2, -0.55, 0);
@@ -344,6 +494,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
         fitSize = size.clone().multiplyScalar(scale);
         model.scale.setScalar(scale);
         model.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+        screenGlowLight.position.set(0, 0, fitSize.z / 2 + 0.12);
         modelGroup.add(model);
         resize();
       })
@@ -370,6 +521,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
         displayTextureRef.current = undefined;
         displayCanvasRef.current = undefined;
       }
+      bootCanvasRef.current = undefined;
       screenTexture?.dispose();
       clonedScreenMaterials.forEach(material => material.dispose());
       smoothedBodyGeometries.forEach(geometry => geometry.dispose());
@@ -384,7 +536,13 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
     const texture = displayTextureRef.current;
     const context = canvas?.getContext('2d');
     if (!context) return;
-    drawDisplay(context, { title, message, action });
+    if (mode === 'hero' && !heroIntroStartedRef.current && bootCanvasRef.current) {
+      drawBootDisplay(context, bootCanvasRef.current);
+    } else if (mode === 'hero' && heroIntroStartedRef.current && !action) {
+      drawDisplay(context, { title: '', message: '' });
+    } else {
+      drawDisplay(context, { title, message, action });
+    }
     if (texture) texture.needsUpdate = true;
   }, [title, message, action]);
 
