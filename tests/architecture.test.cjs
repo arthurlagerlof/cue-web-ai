@@ -678,11 +678,13 @@ test('request-level routing escalates multi-step, collection, and implicit-conte
   assert.equal(requiresExternalPlanning('Set an alarm before the garden work tomorrow'), 'implicit event context');
 });
 
-test('clarification restart recognizes explicit corrections without consuming normal replies', async () => {
+test('clarification correction parsing leaves restart intent available to registered tools', async () => {
   const { clarificationRestart, clarificationHasCompletedSideEffects } = await import('../src/intelligence/toolIntelligence.js');
   assert.equal(clarificationRestart('No, I meant search my Anki cards for plants'), 'search my Anki cards for plants');
-  assert.equal(clarificationRestart('go back'), '');
-  assert.equal(clarificationRestart('start over'), '');
+  assert.equal(clarificationRestart('go back'), undefined);
+  assert.equal(clarificationRestart('start over'), undefined);
+  assert.equal(clarificationRestart('No start over'), undefined);
+  assert.equal(clarificationRestart('Stop this thread'), undefined);
   assert.equal(clarificationRestart('no'), undefined);
   assert.equal(clarificationRestart('No, the answer is plants'), undefined);
   assert.equal(clarificationHasCompletedSideEffects({ seenSideEffects: ['done'] }), true);
@@ -697,6 +699,35 @@ test('clarification restart recognizes explicit corrections without consuming no
   assert.equal(corrected.kind, 'document');
   assert.equal(corrected.results[0].toolId, 'anki.search_cards');
   assert.notEqual(corrected.state.conversationId, first.state.conversationId);
+});
+
+test('a pending tool choice can select and dispatch the registered start-over tool semantically', async () => {
+  const tool = manifests.find(item => item.id === 'anki.create_card');
+  const registryData = {
+    providers: [{ id: 'anki', status: 'available', manifest: { permissions: [] } }],
+    tools: [tool],
+    data: { anki: { cards: [] } },
+    toolRetrievalConfig: { minimumScore: 0.2, plausibleScore: 0.1 },
+  };
+  const database = localTestDatabase(registryData);
+  const { createDatabaseEnvironment } = await import('../src/demo/databaseEnvironment.js');
+  let startsOver = 0;
+  const runtime = await createDatabaseEnvironment({
+    database,
+    registryData,
+    embed: async text => fakeEmbed(text),
+    onStartOver: () => { startsOver++; },
+  });
+  runtime.intelligence.workflow = {
+    status: 'awaiting_tool_choice',
+    candidateTools: [{ toolId: 'web.search', name: 'Retrieve a web article' }],
+  };
+
+  const result = await runtime.intelligence.handle('Stop this thread');
+  assert.equal(startsOver, 1);
+  assert.equal(result.kind, 'document');
+  assert.equal(result.document.title, 'Ready for a new request');
+  assert.equal(result.state.status, 'cancelled');
 });
 
 test('clarification survives runtime reconstruction and short choices resume the original request', async () => {

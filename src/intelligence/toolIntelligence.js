@@ -3,6 +3,7 @@ import { clarificationForResolution, resolveArguments } from './argumentResoluti
 import { normalizeArgumentsWithModel, shouldNormalizeArguments } from './argumentNormalization.js';
 import { assertExecutionPlan, MAX_PLAN_OPERATIONS, PLAN_SCHEMA, PLAN_VERSION, readJsonPointer } from './executionPlan.js';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from './embeddingModel.js';
+import { START_OVER_TOOL_ID } from './builtInTools.js';
 
 export { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from './embeddingModel.js';
 
@@ -36,7 +37,6 @@ export function splitActionClauses(request) {
 
 export function clarificationRestart(text) {
   const trimmed = text.trim();
-  if (/^(?:go back|start over|restart|cancel|stop|never mind|nevermind)[.!?]*$/i.test(trimmed)) return '';
   const match = trimmed.match(/^(?:no[, ]+)?(?:i meant|i mean|what i meant was|instead[, ]+i (?:meant|mean))\s*[,:\-]?\s+(.+)$/i);
   return match ? match[1].trim() : undefined;
 }
@@ -65,9 +65,10 @@ export function requiresExternalPlanning(request) {
 }
 
 export class ToolIntelligence {
-  constructor({ registry, dispatcher, embed, examples, searchTools, searchProviderData, rerankTools, onRerankDecision, rerankMinimumScore = 0.20, rerankMargin = 0.10, normalizeArguments, argumentNormalizerEnabled = () => true, threshold = 0.55, plausibleThreshold, ambiguityMargin = 0.08, weights, scoring = 'weighted-max', topK = 5, maxOperations = 8, initialState }) {
+  constructor({ registry, dispatcher, embed, examples, searchTools, searchProviderData, rerankTools, onRerankDecision, rerankMinimumScore = 0.20, rerankMargin = 0.10, prepareStartOver, normalizeArguments, argumentNormalizerEnabled = () => true, threshold = 0.55, plausibleThreshold, ambiguityMargin = 0.08, weights, scoring = 'weighted-max', topK = 5, maxOperations = 8, initialState }) {
     this.registry = registry; this.dispatcher = dispatcher; this.embed = embed; this.examples = examples; this.searchTools = searchTools;
     this.searchProviderData = searchProviderData; this.rerankTools = rerankTools; this.onRerankDecision = onRerankDecision; this.rerankMinimumScore = rerankMinimumScore; this.rerankMargin = rerankMargin;
+    this.prepareStartOver = prepareStartOver;
     this.normalizeArguments = normalizeArguments; this.argumentNormalizerEnabled = argumentNormalizerEnabled;
     this.threshold = threshold; this.plausibleThreshold = plausibleThreshold ?? threshold; this.ambiguityMargin = ambiguityMargin; this.weights = weights; this.scoring = scoring; this.topK = Math.max(2, Math.floor(topK)); this.maxOperations = Math.max(1, Math.min(MAX_PLAN_OPERATIONS, Math.floor(maxOperations)));
     this.workflow = undefined;
@@ -193,6 +194,9 @@ export class ToolIntelligence {
   }
 
   async retrieve(segment) {
+    if (this.workflow && ['awaiting_tool_choice', 'awaiting_argument', 'awaiting_entity_choice', 'awaiting_confirmation'].includes(this.workflow.status)) {
+      await this.prepareStartOver?.();
+    }
     const query = await this.embed(segment);
     const vector = Array.isArray(query) ? query : query.vector;
     const candidates = this.searchTools
@@ -253,6 +257,12 @@ export class ToolIntelligence {
     return { kind: 'selected', definition: ranked[0].definition, retrieval: { ...ranked[0], rerankDiagnostics } };
   }
 
+  async executeStartOver(retrieval) {
+    const result = await this.dispatcher.dispatch({ toolId: START_OVER_TOOL_ID, arguments: {} });
+    this.cancelPendingOperation();
+    return { kind: 'document', document: result.document, retrieval, state: this.getState() };
+  }
+
   async handle(transcription, { confirmed = false, context = {} } = {}) {
     const text = transcription.trim();
     if (!text) return { kind: 'clarification', question: 'What would you like Cue to do?' };
@@ -262,9 +272,16 @@ export class ToolIntelligence {
     let authorizePending = confirmed;
     let correctionText;
     if (workflow && ['awaiting_tool_choice', 'awaiting_argument', 'awaiting_entity_choice', 'awaiting_confirmation'].includes(workflow.status)) {
-      if (ToolIntelligence.isCancellation(text)) {
+      if (workflow.status === 'awaiting_confirmation' && ToolIntelligence.isCancellation(text)) {
         this.cancelPendingOperation();
         return { kind: 'cancelled', text: 'The pending operation was cancelled.', state: this.getState() };
+      }
+      if (!ToolIntelligence.isAffirmative(text)
+        && (workflow.status !== 'awaiting_tool_choice' || !this.resolveToolChoice(text, workflow.candidateTools))) {
+        const controlMatch = await this.retrieve(text);
+        if (controlMatch.kind === 'selected' && controlMatch.definition.id === START_OVER_TOOL_ID) {
+          return this.executeStartOver(controlMatch.retrieval);
+        }
       }
       if (workflow.status === 'awaiting_tool_choice') {
         const choice = this.resolveToolChoice(text, workflow.candidateTools);
@@ -374,6 +391,7 @@ export class ToolIntelligence {
         assertExecutionPlan(plan, this.registry);
         return { kind: 'partial_failure', text: 'The selected tool is no longer registered.', results: operationResults, state: this.getState() };
       }
+      if (tool.id === START_OVER_TOOL_ID) return this.executeStartOver(match.retrieval);
       const planOperation = this.currentPlanOperation(workflow, tool, segment);
       workflow.selectedToolId = tool.id;
       workflow.retrieval = match.retrieval;

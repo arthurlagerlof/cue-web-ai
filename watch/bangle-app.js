@@ -296,7 +296,7 @@
     g.fillCircle(11, 12, 3);
     g.setFont('Vector', 13);
     g.setFontAlign(-1, -1);
-    g.drawString('Cue.', 20, 5);
+    g.drawString('Cue', 20, 5);
     if (BM_DOCUMENT && BM_DOCUMENT.title) {
       var title = BM_DOCUMENT.title;
       g.setFont('Vector', 9);
@@ -321,7 +321,7 @@
   function bmDrawHome() {
     g.setFont('Vector', 13);
     g.setFontAlign(-1, -1);
-    g.drawString('Cue.', 12, 10);
+    g.drawString('Cue', 12, 10);
     bmDrawFox('normal');
     g.setFontAlign(0, -1);
     g.setFont('Vector', 13);

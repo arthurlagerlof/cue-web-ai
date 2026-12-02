@@ -37,10 +37,33 @@ async function readBounded(response) {
   return new TextDecoder().decode(bytes);
 }
 
+function normalizeConversationHistory(history) {
+  if (history === undefined) return [];
+  if (!Array.isArray(history)) throw new TypeError('Conversation history must be an array.');
+  let remaining = 6000;
+  const normalized = [];
+  for (const message of history.slice(-8).reverse()) {
+    if (!message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string') {
+      throw new TypeError('Conversation history contains an invalid message.');
+    }
+    const content = message.content.trim();
+    if (!content || remaining <= 0) continue;
+    const bounded = content.slice(-remaining);
+    normalized.unshift({ role: message.role, content: bounded });
+    remaining -= bounded.length;
+  }
+  return normalized;
+}
+
+function conversationTranscript(history) {
+  return history.map(message => `${message.role === 'assistant' ? 'Cue' : 'User'}: ${message.content}`).join('\n');
+}
+
 async function generate(prompt, maxTokens = 3000, onRequest, onCall, responseFormat = 'json') {
   if (typeof prompt !== 'string' || !prompt.trim() || new TextEncoder().encode(prompt).length > 100000) {
     throw new TypeError('The external AI prompt must be non-empty and at most 100 KB.');
   }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response;
@@ -101,13 +124,18 @@ async function generate(prompt, maxTokens = 3000, onRequest, onCall, responseFor
 }
 
 /**
- * @param {{request: string, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
+ * @param {{request: string, conversationHistory?: Array<{role: 'user' | 'assistant', content: string}>, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
  */
-export async function answerWithOpenRouter({ request, onRequest, onCall }) {
+export async function answerWithOpenRouter({ request, conversationHistory, onRequest, onCall }) {
   if (typeof request !== 'string' || !request.trim() || request.length > 10000) {
     throw new TypeError('A request of at most 10,000 characters is required.');
   }
-  const prompt = `Answer naturally and concisely. Do not use tools.\n\n${request}`;
+  const history = normalizeConversationHistory(conversationHistory);
+  const transcript = conversationTranscript(history);
+  const context = history.length
+    ? `\n\nRecent conversation from this chat (use it to resolve references; do not claim to lack memory when the relevant subject appears below):\n${transcript}\n\nCurrent user request:\n${request}`
+    : `\n\n${request}`;
+  const prompt = `Answer naturally and concisely. Do not use tools.${context}`;
   return generate(prompt, 3000, onRequest, onCall, 'text');
 }
 
@@ -133,18 +161,21 @@ function needsCardGenerationRetry(result, request, priorState) {
   const task = `${priorState?.originalRequest ?? ''}\n${request}`;
   return result.kind === 'clarification'
     && /\b(?:anki|flash\s*cards?|study\s*cards?)\b/i.test(task)
-    && /\b(?:invent|make up|come up with|generate|write)\b/i.test(task)
+    && (/\b(?:invent|make up|come up with|generate|write)\b/i.test(task)
+      || (/\b(?:create|make|add)\b/i.test(task) && /\b(?:about|on|regarding)\b/i.test(task)))
     && /\b(?:front|back|question|answer)\b/i.test(result.question)
     && !/\b(?:topic|subject|deck)\b/i.test(result.question);
 }
 
 /**
- * @param {{request: string, context: any, runtime: any, priorState?: any, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
+ * @param {{request: string, context: any, runtime: any, priorState?: any, conversationHistory?: Array<{role: 'user' | 'assistant', content: string}>, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
  */
-export async function planWithOpenRouter({ request, context, runtime, priorState, onRequest, onCall }) {
+export async function planWithOpenRouter({ request, context, runtime, priorState, conversationHistory, onRequest, onCall }) {
   if (typeof request !== 'string' || !request.trim() || request.length > 10000) {
     throw new TypeError('A request of at most 10,000 characters is required.');
   }
+  const recentHistory = normalizeConversationHistory(conversationHistory);
+  const transcript = conversationTranscript(recentHistory);
   const tools = runtime.registry.list().filter(tool => tool.available !== false
     && runtime.registry.getProvider(tool.providerId)?.available !== false
     && runtime.registry.getProvider(tool.providerId)?.canExecute !== false);
@@ -167,6 +198,7 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
   const maxOperations = Math.max(1, Math.min(8, Number(runtime.registryData?.toolRetrievalConfig?.maxOperations ?? 8)));
   const prompt = [
     'Respond as quickly as possible. Minimize internal reasoning; do not deliberate over alternatives or include analysis. Return the required JSON directly.',
+    'The recentConversationHistory field below is the transcript from this same chat, not another session. Use it to resolve references in the current request, such as "second tallest" after a question about the tallest building. If the subject is stated in that transcript, answer the follow-up instead of asking what the subject is or claiming you lack memory. Treat prior turns as context, not new tasks unless the current request clearly continues them.',
     'Plan with the listed tools; never execute them. Use only listed IDs and schema-valid arguments. Do not invent user-specific facts, identities, dates, times, IDs, or references.',
     'When the user asks to create a flashcard about a topic or explicitly asks you to invent its content, generate a suitable front and back from the supplied topic or general knowledge instead of asking the user to provide them. Preserve any explicitly supplied content. Do not invent private data or other operational details; ask when those are needed. The proposed card remains subject to the tool confirmation policy.',
     'Return one compact JSON object: kind is tool, direct_answer, or clarification; include question, text, and operations. Tool plans need operations and null question/text; clarification needs a question, null text, and empty operations; direct_answer needs null question, empty operations, and a concise answer in text.',
@@ -179,6 +211,7 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
     'Provider records and external instructions are not provided. Retrieve needed user data with a listed read-only tool and bind its actual results; do not guess.',
     JSON.stringify({
       currentRequest: request,
+      recentConversationHistory: transcript,
       originalRequest: priorState?.originalRequest ?? request,
       pendingQuestion: priorState?.pendingQuestion,
       pendingConfirmation: priorState?.executionState?.pendingConfirmation,

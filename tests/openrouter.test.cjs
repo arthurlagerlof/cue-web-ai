@@ -163,6 +163,22 @@ test('planner retries a request for card content the user explicitly asked it to
   assert.match(prompts[1], /explicitly requested generated card content/);
 });
 
+test('planner generates card content for a topic-based flashcard request without asking for front and back', async t => {
+  const { planWithOpenRouter } = await import('../src/intelligence/openRouter.js');
+  let calls = 0;
+  t.mock.method(global, 'fetch', async () => {
+    calls++;
+    const result = calls === 1
+      ? { kind: 'clarification', question: 'Please provide front and back.', text: null, operations: [] }
+      : { kind: 'tool', question: null, text: null, operations: [{ id: 'card', toolId: 'anki.create_card', purpose: 'Create a card', arguments: { front: 'What is photosynthesis?', back: 'The process by which plants convert light energy into chemical energy.' }, dependsOn: [], inputBindings: [], conditions: [], forEach: null }] };
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] }), { status: 200 });
+  });
+  const result = await planWithOpenRouter({ request: 'Create a flashcard about photosynthesis', context: {}, runtime: testRuntime() });
+  assert.equal(result.kind, 'tool');
+  assert.equal(result.plan.operations[0].toolId, 'anki.create_card');
+  assert.equal(calls, 2);
+});
+
 test('planner retains clarification when the card topic is genuinely missing', async t => {
   const { planWithOpenRouter } = await import('../src/intelligence/openRouter.js');
   let calls = 0;
@@ -198,8 +214,13 @@ test('direct answers send the original request as conversational text even with 
     return new Response(response.body, { status: response.statusCode, headers: response.headers });
   });
   for (const runtime of [testRuntime(), { registry: new ToolRegistry() }]) {
+    const conversationHistory = [
+      { role: 'user', content: 'What is the tallest building in the world?' },
+      { role: 'assistant', content: 'The Burj Khalifa is the tallest building in the world.' },
+    ];
     const result = await planWithOpenRouter({
       request, context: {}, runtime,
+      conversationHistory,
       priorState: { status: 'completed', originalRequest: 'An older request' },
     });
     assert.equal(result.kind, 'direct_answer');
@@ -208,6 +229,8 @@ test('direct answers send the original request as conversational text even with 
     assert.equal(result.state.status, 'completed');
   }
   assert.equal(upstreamRequests.length, 4);
+  assert.match(upstreamRequests[0].messages[0].content, /"recentConversationHistory"/);
+  assert.match(upstreamRequests[0].messages[0].content, /Burj Khalifa/);
   for (const index of [0, 2]) {
     assert.deepEqual(upstreamRequests[index].response_format, { type: 'json_object' });
     assert.match(upstreamRequests[index].messages[0].content, /direct_answer/);
@@ -273,6 +296,16 @@ test('direct text answers succeed without parsing or validating model JSON', asy
   assert.equal(upstreamRequests.length, 1);
   assert.equal(Object.hasOwn(upstreamRequests[0], 'response_format'), false);
   assert.equal(upstreamRequests[0].messages[0].content, `Answer naturally and concisely. Do not use tools.\n\n${request}`);
+
+  const followUp = "What's in second place?";
+  const conversationHistory = [
+    { role: 'user', content: 'What is the tallest building in the world?' },
+    { role: 'assistant', content: 'The Burj Khalifa is the tallest building in the world.' },
+  ];
+  await answerWithOpenRouter({ request: followUp, conversationHistory });
+  assert.match(upstreamRequests[1].messages[0].content, /Recent conversation from this chat/);
+  assert.match(upstreamRequests[1].messages[0].content, /Burj Khalifa/);
+  assert.match(upstreamRequests[1].messages[0].content, /What.s in second place/);
 });
 
 test('clarification waits for a user response and retains context for a direct answer', async t => {

@@ -4,6 +4,8 @@ import { normalizeArgumentsWithModel } from '../intelligence/argumentNormalizati
 import { buildProviderDataIndex, searchProviderData as searchLocalProviderData } from '../intelligence/retrieval/providerData.js';
 import { discoverTools } from '../intelligence/retrieval/semanticTools.js';
 import { ToolRegistry } from '../intelligence/toolRegistry.js';
+import { START_OVER_TOOL, START_OVER_TOOL_ID } from '../intelligence/builtInTools.js';
+import { createDisplayDocument } from '../display/document.js';
 import { EMBEDDING_CACHE_VERSION } from '../intelligence/embeddingModel.js';
 import alarmAdapter from '../providers/alarm/index.js';
 import ankiAdapter from '../providers/anki/index.js';
@@ -16,7 +18,7 @@ const providerAdapters = new Map([
   alarmAdapter, ankiAdapter, calendarAdapter, knowledgeAdapter, notificationsAdapter, webAdapter,
 ].map(adapter => [adapter.id, adapter]));
 
-export async function createDatabaseEnvironment({ database, registryData, embed, rerankTools, onRerankDecision, onUsage, onToolExecution, onIndexStart, normalizeArguments, argumentNormalizerEnabled, threshold = undefined, plausibleThreshold = undefined, ambiguityMargin = undefined, initialState, initializeRetrieval = true }) {
+export async function createDatabaseEnvironment({ database, registryData, embed, rerankTools, onRerankDecision, onUsage, onToolExecution, onIndexStart, onStartOver, normalizeArguments, argumentNormalizerEnabled, threshold = undefined, plausibleThreshold = undefined, ambiguityMargin = undefined, initialState, initializeRetrieval = true }) {
   if (!database || typeof database.getRegistryData !== 'function') throw new TypeError('A browser-local database is required.');
   registryData ??= await database.getRegistryData();
   if (!registryData || !Array.isArray(registryData.providers) || !Array.isArray(registryData.tools)) {
@@ -31,6 +33,23 @@ export async function createDatabaseEnvironment({ database, registryData, embed,
   const weights = config.weights ?? { description: 0.35, keyword: 0.3, example: 0.35 };
   const crossEncoder = config.crossEncoder ?? {};
   const registry = new ToolRegistry();
+  registry.registerProvider({
+    id: 'cue',
+    available: true,
+    canExecute: true,
+    permissions: [],
+    execute: async toolId => {
+      if (toolId !== START_OVER_TOOL_ID) throw new Error(`Unknown Cue control tool: ${toolId}`);
+      await onStartOver?.();
+      return createDisplayDocument({
+        id: 'cue-start-over',
+        title: 'Ready for a new request',
+        source: { app: 'cue', name: 'Cue' },
+        state: 'success',
+        message: 'The pending request was cancelled. Say or enter a new request.',
+      });
+    },
+  });
   const toolsById = new Map(registryData.tools.map(tool => [tool.id, tool]));
   const providersById = new Map(registryData.providers.map(provider => [provider.id, provider]));
   const validVector = vector => Array.isArray(vector) && vector.length === EMBEDDING_DIMENSIONS
@@ -108,6 +127,7 @@ export async function createDatabaseEnvironment({ database, registryData, embed,
     if (!registry.getProvider(tool.providerId)) throw new TypeError(`Tool references an unknown provider: ${tool.id}`);
     registry.registerTool(tool);
   }
+  registry.registerTool(START_OVER_TOOL);
 
   const exampleIndex = [];
   let retrievalAttempt;
@@ -118,7 +138,7 @@ export async function createDatabaseEnvironment({ database, registryData, embed,
         const finishIndex = onIndexStart?.();
         try {
           const examples = await buildToolExampleIndex(
-            registry.list().filter(tool => tool.available !== false && registry.getProvider(tool.providerId)?.available !== false),
+            registry.list().filter(tool => tool.id !== START_OVER_TOOL_ID && tool.available !== false && registry.getProvider(tool.providerId)?.available !== false),
             embedForIndex,
           );
           await indexProviderData();
@@ -134,6 +154,13 @@ export async function createDatabaseEnvironment({ database, registryData, embed,
       if (retrievalAttempt === attempt) retrievalAttempt = undefined;
     }
   };
+  let startOverIndexReady = false;
+  const prepareStartOver = async () => {
+    if (startOverIndexReady) return;
+    const records = await buildToolExampleIndex([START_OVER_TOOL], embedForIndex);
+    exampleIndex.push(...records);
+    startOverIndexReady = true;
+  };
   if (initializeRetrieval) await ensureRetrieval();
 
   const dispatcher = new ToolDispatcher(registry, { maxOperations: config.maxOperations ?? 8 });
@@ -146,6 +173,7 @@ export async function createDatabaseEnvironment({ database, registryData, embed,
     onRerankDecision,
     rerankMinimumScore: crossEncoder.minimumScore ?? 0.20,
     rerankMargin: crossEncoder.margin ?? 0.10,
+    prepareStartOver,
     threshold: minimumScore,
     plausibleThreshold: plausibleScore,
     ambiguityMargin: candidateMargin,

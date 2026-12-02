@@ -213,6 +213,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
     let clonedScreenMaterials: Material[] = [];
     let smoothedBodyGeometries: Mesh['geometry'][] = [];
     let model: Group | undefined;
+    let heroPrepared = mode !== 'hero';
     let fitSize: Vector3 | undefined;
     let screenSurface: ScreenSurface | undefined;
     let introReadyAt: number | undefined;
@@ -341,7 +342,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
 
     const renderFrame = (time: number) => {
       frame = window.requestAnimationFrame(renderFrame);
-      if (model) {
+      if (model && heroPrepared) {
         const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         const delta = previousFrame === undefined ? 0 : Math.min((time - previousFrame) / 1000, 0.1);
         previousFrame = time;
@@ -509,6 +510,11 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
         screenGlowLight.position.set(0, 0, fitSize.z / 2 + 0.12);
         modelGroup.add(model);
         resize();
+        if (mode === 'hero') {
+          void renderer.compileAsync(scene, camera).then(() => {
+            if (!disposed) heroPrepared = true;
+          });
+        }
       })
       .catch(error => {
         if (!disposed) {

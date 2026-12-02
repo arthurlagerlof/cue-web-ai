@@ -19,3 +19,4 @@ cue_memory.db-wal
 *.anki21
 *anki*backup*
 *anki*export*
+bangle2.glb

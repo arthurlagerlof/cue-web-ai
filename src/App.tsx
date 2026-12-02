@@ -38,6 +38,8 @@ type Stage = 'transcribe' | 'embed' | 'rerank';
 type TranscriptionModel = ASRModelSize | 'cloud';
 type WorkerReply = { id: number; stage: Stage; status: string; model?: string; result?: any; error?: string; message?: string; statusOnly?: boolean };
 type ChatMessage = { id: string; role: 'user'; text: string } | { id: string; role: 'assistant'; document: any };
+type ConversationHistoryMessage = { role: 'user' | 'assistant'; content: string };
+type WatchFoxState = 'normal' | 'thinking' | 'writing' | 'happy';
 type RerankDecision = { topScore: number; secondScore: number | null; margin: number | null; minimumScore: number; minimumMargin: number; scorePassed: boolean; marginPassed: boolean; decision: 'selected' | 'ambiguous' };
 type AiMode = 'web_ai' | 'automatic' | 'dots3_always';
 type PlanExecutionState = {
@@ -55,6 +57,25 @@ function createWorker(stage: Stage) {
 }
 const recordingLimitSeconds = 5 * 60;
 const audio = new RollingAudio(10);
+
+function recentConversationHistory(messages: ChatMessage[]): ConversationHistoryMessage[] {
+  let remaining = 6000;
+  const history: ConversationHistoryMessage[] = [];
+  for (const entry of messages.slice(-8).reverse()) {
+    const content = entry.role === 'user'
+      ? entry.text
+      : [entry.document?.title, entry.document?.message].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).join('\n');
+    if (!content || remaining <= 0) continue;
+    const bounded = content.slice(-remaining);
+    history.unshift({ role: entry.role, content: bounded });
+    remaining -= bounded.length;
+  }
+  return history;
+}
+
+function WatchFoxIcon({ state }: { state: WatchFoxState }) {
+  return <img className="app-watch-fox-icon" src={`/assets/cue_fox/${state}.png`} alt="" aria-hidden="true" />;
+}
 
 function downloadWatchFile(filename: string, source: string) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript;charset=utf-8' }));
@@ -138,6 +159,7 @@ export default function App() {
   const [checkingGpu, setCheckingGpu] = useState(true);
   const checkingGpuRef = useRef(true);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const chatMessagesRef = useRef<ChatMessage[]>([]);
   const [embedding, setEmbedding] = useState<any>();
   const [logs, setLogs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -206,7 +228,8 @@ export default function App() {
   const log = (message: string) => setLogs(old => [`${new Date().toLocaleTimeString()} ${message}`, ...old].slice(0, 30));
   const appendUserMessage = (text: string) => {
     chatStickToBottom.current = true;
-    setChatMessages(old => [...old, { id: crypto.randomUUID(), role: 'user', text }]);
+    chatMessagesRef.current = [...chatMessagesRef.current, { id: crypto.randomUUID(), role: 'user', text }];
+    setChatMessages(chatMessagesRef.current);
   };
   const recordUsage = async (counter: string) => {
     try { await (await openBrowserDatabase()).recordUsage(counter); }
@@ -481,6 +504,12 @@ export default function App() {
       embed,
       initializeRetrieval: !skipRetrieval && (forceRetrieval || aiModeRef.current !== 'dots3_always'),
       onToolExecution: (durationMs: number, success: boolean) => recordToolExecution(activeRequest.current, durationMs, success),
+      onStartOver: () => {
+        environment.current?.intelligence.cancelPendingOperation();
+        watchConfirmationRef.current = false;
+        updatePendingConfirmation(undefined);
+        setPendingClarification(false);
+      },
       onIndexStart: () => {
         const measurement = activeRequest.current;
         const startedAt = performance.now();
@@ -533,7 +562,8 @@ export default function App() {
     displayDocumentRef.current = document;
     setDisplayDocument(document);
     if (document.state !== 'loading') {
-      setChatMessages(old => [...old, { id: crypto.randomUUID(), role: 'assistant', document }]);
+      chatMessagesRef.current = [...chatMessagesRef.current, { id: crypto.randomUUID(), role: 'assistant', document }];
+      setChatMessages(chatMessagesRef.current);
     }
     if (watch.connected) {
       watchConfirmationRef.current = document.state === 'confirmation_required';
@@ -543,16 +573,17 @@ export default function App() {
     }
   }
 
-  async function processDots3Request(request: string, runtime: any, context: any, resumedExecutionState?: any, directAnswer = false) {
+  async function processDots3Request(request: string, runtime: any, context: any, resumedExecutionState?: any, directAnswer = false, conversationHistory: ConversationHistoryMessage[] = []) {
     let response;
     if (resumedExecutionState) {
       response = { kind: 'tool', plan: resumedExecutionState.plan };
       log('Resuming the saved execution plan');
     } else {
       const previous = await getConversationState();
+      if (conversationHistory.length) log(`Including ${conversationHistory.length} recent chat messages in OpenRouter context`);
       if (directAnswer) {
         log('OpenRouter direct answer started without a tool plan');
-        response = await answerWithOpenRouter({ request, onCall: onExternalCall }).then(text => ({
+        response = await answerWithOpenRouter({ request, conversationHistory, onCall: onExternalCall }).then(text => ({
           kind: 'direct_answer',
           text,
           state: {
@@ -573,6 +604,7 @@ export default function App() {
           context,
           runtime,
           priorState: previous,
+          conversationHistory,
           onCall: onExternalCall,
         });
       }
@@ -713,6 +745,7 @@ export default function App() {
     if (checkingGpuRef.current) throw new Error('GPU assessment is still running. Please wait.');
     let clean = text.trim();
     if (!clean) throw new Error('Enter transcript text first.');
+    const conversationHistory = recentConversationHistory(chatMessagesRef.current);
     appendUserMessage(displayText ?? clean);
     const restart = clarificationRestart(clean);
     if (restart !== undefined) {
@@ -767,6 +800,7 @@ export default function App() {
     if (measurement.requestText === null) measurement.requestText = clean;
     activeRequest.current = measurement;
     let requestFailed = false;
+    setStatus(old => ({ ...old, embed: 'Not started', rerank: 'Not started' }));
     setBusy(true);
     try {
       await showDocument(createDisplayDocument({ id: 'cue-loading', title: 'Working', source: { app: 'cue', name: 'Cue' }, state: 'loading', message: 'Discovering provider tools and preparing a local response.', elements: [{ type: 'text', text: clean, role: 'body' }] }), true);
@@ -802,7 +836,7 @@ export default function App() {
           return;
         }
         if (savedState?.status === 'executing' && savedState.executionState) {
-          await processDots3Request(clean, runtime, context, savedState.executionState);
+          await processDots3Request(clean, runtime, context, savedState.executionState, false, conversationHistory);
           return;
         }
         if (/^(?:cancel|stop|never mind|nevermind|no|don't|do not)$/i.test(clean)) {
@@ -826,18 +860,18 @@ export default function App() {
       if (!continuePendingLocally && aiModeRef.current !== 'web_ai'
         && (aiModeRef.current === 'dots3_always' || savedState?.pendingReasoning
           || (savedState?.executionState && ['awaiting_confirmation', 'executing'].includes(savedState.status)))) {
-        await processDots3Request(clean, runtime, context);
+        await processDots3Request(clean, runtime, context, undefined, false, conversationHistory);
         return;
       }
       if (coldAutomatic) {
         log('Automatic mode is using OpenRouter while the local embedding model loads');
-        await processDots3Request(clean, runtime, context);
+        await processDots3Request(clean, runtime, context, undefined, false, conversationHistory);
         return;
       }
       const escalationReason = aiModeRef.current === 'automatic' ? runtime.intelligence.requiresExternalPlanning(clean) : undefined;
       if (!continuePendingLocally && escalationReason) {
         log(`Automatic mode escalated: ${escalationReason}`);
-        await processDots3Request(clean, runtime, context);
+        await processDots3Request(clean, runtime, context, undefined, false, conversationHistory);
         return;
       }
       log('Local-first request routing accepted');
@@ -868,7 +902,7 @@ export default function App() {
             : outcome.kind === 'no_tool'
               ? 'Local retrieval found no matching tool; trying the configured OpenRouter fallback'
               : 'Tool choice remains uncertain; cross-encoder result unavailable for this outcome; trying the configured OpenRouter fallback');
-        await processDots3Request(clean, runtime, context, undefined, outcome.kind === 'no_tool');
+        await processDots3Request(clean, runtime, context, undefined, outcome.kind === 'no_tool', conversationHistory);
         return;
       }
       if (outcome.normalizationError) log(`Argument normalization failed: ${outcome.normalizationError}`);
@@ -1133,6 +1167,7 @@ export default function App() {
       environment.current = undefined;
       displayDocumentRef.current = undefined;
       setDisplayDocument(undefined);
+      chatMessagesRef.current = [];
       setChatMessages([]);
       setTranscriptInput('');
       setScenario('');
@@ -1243,6 +1278,11 @@ export default function App() {
     }
     catch { /* Error is already reported in the status log. */ }
     finally { setBusy(false); }
+  }
+
+  function submitMessageOrTranscribe() {
+    if (transcriptInput.trim()) void submitTranscript();
+    else void transcribeBuffer();
   }
 
   async function runPipeline(snapshot = audio.snapshot()) {
@@ -1399,6 +1439,13 @@ export default function App() {
     catch (error) { log(error instanceof Error ? error.message : String(error)); }
   }
 
+  const chatActivity = !busy ? 'ready'
+    : status.rerank !== 'Not started' && !/^(Complete|Error|Stopped)/.test(status.rerank) ? 'reranking'
+      : status.transcribe !== 'Not started' && !/^(Complete|Error|Stopped)/.test(status.transcribe) ? 'transcribing'
+        : status.embed !== 'Not started' && !/^(Complete|Error|Stopped)/.test(status.embed) ? 'searching'
+          : status.embed.startsWith('Complete') || status.rerank.startsWith('Complete') ? 'responding' : 'thinking';
+  const chatActivityLabel = { ready: 'Ready', thinking: 'Thinking', transcribing: 'Transcribing', searching: 'Searching tools', reranking: 'Reranking tools', responding: 'Responding' }[chatActivity];
+
   return <main className="app-shell app-shell-centered">
     <header className="app-header">
       <a className="app-brand" href="/landing" onClick={event => { event.preventDefault(); navigateTo('/landing'); }}>
@@ -1433,7 +1480,12 @@ export default function App() {
     </header>
 
     <div className="app-content">
-      <section className="app-panel" aria-label="Cue chat">
+      <section className={`app-panel${chatMessages.length === 0 && displayDocument?.state !== 'loading' ? ' app-panel-chat-empty' : ''}`} aria-label="Cue chat">
+        <div className="app-chat-heading" data-state={chatActivity}>
+          <WatchFoxIcon state={chatActivity === 'ready' ? 'normal' : chatActivity === 'responding' || chatActivity === 'transcribing' ? 'writing' : 'thinking'} />
+          <span>Cue</span>
+          {(chatMessages.length > 0 || busy) && <span className="app-chat-activity" role="status">{chatActivityLabel}</span>}
+        </div>
         <div className="app-chat-log" role="log" aria-label="Current session" aria-live="polite" ref={chatLogRef} onScroll={event => {
           const element = event.currentTarget;
           chatStickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
@@ -1450,9 +1502,11 @@ export default function App() {
         </div>
 
         <label className="app-message-label">{pendingClarification ? 'Your reply' : 'Your message'}
-          <textarea className="app-message-input" value={transcriptInput} disabled={busy} onChange={event => { setTranscriptInput(event.target.value); setScenario(''); }} placeholder={pendingClarification ? 'Enter the missing details or a correction' : 'Ask Cue to find something, make a plan, or answer a question…'} />
+          <textarea className="app-message-input" value={transcriptInput} disabled={busy} onKeyDown={event => {
+            if (event.key === 'Enter' && event.ctrlKey) { event.preventDefault(); if (!busy && !checkingGpu) submitMessageOrTranscribe(); }
+          }} onChange={event => { setTranscriptInput(event.target.value); setScenario(''); }} placeholder={pendingClarification ? 'Enter the missing details or a correction' : 'Ask Cue to find something, make a plan, or answer a question…'} />
         </label>
-        {pendingClarification && <p className="app-clarification" role="status">Reply to continue, or say “go back” or “no, I meant” followed by a new request to start over.</p>}
+        {pendingClarification && <p className="app-clarification" role="status">Reply to continue, or tell Cue you want to stop this request and start fresh.</p>}
 
         <div className="app-compose-actions">
           <label className="app-scenario-select">Try an example
@@ -1461,7 +1515,7 @@ export default function App() {
               {DEMO_SCENARIOS.map(request => <option key={request} value={request}>{request}</option>)}
             </select>
           </label>
-          <button className="app-primary-action" disabled={busy || checkingGpu || (!transcriptInput.trim() && (!recording || buffer < 0.2))} onClick={() => transcriptInput.trim() ? void submitTranscript() : transcribeBuffer()}>
+          <button className="app-primary-action" disabled={busy || checkingGpu || (!transcriptInput.trim() && (!recording || buffer < 0.2))} onClick={submitMessageOrTranscribe}>
             {busy ? 'Processing…' : transcriptInput.trim() ? pendingClarification ? 'Send reply' : 'Process message' : 'Transcribe'}
           </button>
         </div>
@@ -1566,7 +1620,7 @@ export default function App() {
           <option value="automatic">Automatic</option>
           <option value="dots3_always">Always OpenRouter</option>
         </select></label>
-        <p className="app-modal-note">Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. Always OpenRouter sends the request and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
+        <p className="app-modal-note">Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. External requests can include recent chat history to resolve follow-ups. Always OpenRouter sends the request, recent chat history, and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
         <label>Whisper model<select value={asrModel} disabled={busy} onChange={event => {
           const value = event.target.value;
           if (value === 'cloud' || value === 'tiny' || value === 'base' || value === 'small') { asrModelChosen.current = true; setAsrModel(value); asrModelRef.current = value; }
