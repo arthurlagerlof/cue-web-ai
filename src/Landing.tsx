@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import watchAppSource from '../watch/bangle-app.js?raw';
+import watchIconSource from '../watch/app-icon.js?raw';
 import { navigateTo } from './navigation';
 import { watch } from './services/watch';
 import { DEMO_SCENARIOS } from './demo/demoScenarios.js';
@@ -176,7 +177,13 @@ export default function Landing() {
       host.style.zIndex = stage === 'jump' ? '3' : '2';
       if (stage === 'screen') setHeroScreenVisible(false);
       else if (stage === 'jump' || stage === 'landed') setHeroScreenVisible(true);
-      heroRef.current?.classList.toggle('hero-intro-landed', stage === 'landed');
+      const hero = heroRef.current;
+      hero?.classList.toggle('hero-intro-landed', stage === 'landed');
+      const copy = hero?.querySelector<HTMLElement>('.hero-copy');
+      copy?.getAnimations().forEach(fade => fade.cancel());
+      if (stage === 'landed' && copy && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        copy.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700, easing: 'ease-out', fill: 'both' });
+      }
     });
     foxAnimationRef.current = animation;
     return () => {
@@ -345,7 +352,7 @@ export default function Landing() {
     setInstalling(true);
     setInstallStatus('Preparing installation…');
     try {
-      await watch.installWatchApp(watchAppSource, setInstallStatus);
+      await watch.installWatchApp(watchAppSource, watchIconSource, setInstallStatus);
       setInstalled(true);
       setInstallStatus('Cue installed and ready.');
     } catch (error) {
@@ -418,7 +425,7 @@ export default function Landing() {
 
       <section className="landing-demo" aria-labelledby="demo-title">
         <div className="demo-copy">
-          <h2 id="demo-title">Try the demo</h2>
+          <h2 id="demo-title">Cue answers<br />before you ask</h2>
           <p>Click connect on the watch to connect over BLE.</p>
           <p className="demo-watch-status" role="status">{watchStatus}</p>
           {connected
@@ -429,7 +436,7 @@ export default function Landing() {
               {connectionStage === 'Connection failed' || connectionStage === 'Disconnected' ? 'Retry connection' : connecting ? 'Connecting…' : 'Connect Bangle.js 2'}
             </button>}
           {!watch.bluetoothAvailable && <p className="demo-note">Web Bluetooth is unavailable in this browser. You can still use the demo without a watch.</p>}
-          {connected && <p className="demo-note">Installing Cue writes only cue.app.js and cue.info, then restarts the watch. It does not erase other stored apps or user settings.</p>}
+          {connected && <p className="demo-note">Installing Cue writes cue.app.js, cue.img and cue.info, temporarily uses cue.icon.js, then restarts the watch. It does not erase other stored apps or user settings.</p>}
           {installStatus && <p className="demo-watch-status" role="status">{installStatus}</p>}
 
           <div className="no-watch">

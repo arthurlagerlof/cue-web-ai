@@ -239,18 +239,18 @@ export class BangleConnection {
     await this.sendFrame(7, nextMessageId++ & 0xffff, new Uint8Array([this.microphoneActive ? 1 : 0]));
   }
 
-  async installWatchApp(appSource: string, onProgress: (message: string) => void) {
+  async installWatchApp(appSource: string, iconSource: string, onProgress: (message: string) => void) {
     if (!this.characteristic) throw new Error('Connect the Bangle.js before installing the app.');
     this.installing = true;
     try {
-      await this.installWatchAppFiles(appSource, onProgress);
+      await this.installWatchAppFiles(appSource, iconSource, onProgress);
     } finally {
       this.installing = false;
     }
     await this.sendMicrophoneStatus();
   }
 
-  private async installWatchAppFiles(appSource: string, onProgress: (message: string) => void) {
+  private async installWatchAppFiles(appSource: string, iconSource: string, onProgress: (message: string) => void) {
     if (!this.characteristic) throw new Error('Connect the Bangle.js before installing the app.');
     const rx = this.characteristic;
     const tx = await this.device!.gatt!.connect().then(server => server.getPrimaryService(UART_SERVICE)).then(service => service.getCharacteristic(UART_TX));
@@ -296,7 +296,8 @@ export class BangleConnection {
       await Promise.all([waitFor('>'), write('\x03\x10reset();\n')]);
       const files = [
         { name: 'cue.app.js', content: appSource },
-        { name: 'cue.info', content: JSON.stringify({ id: 'cue-memory', name: 'Cue', type: 'app', src: 'cue.app.js', version: '0.1.0', files: 'cue.app.js,cue.info' }) },
+        { name: 'cue.icon.js', content: iconSource },
+        { name: 'cue.info', content: JSON.stringify({ id: 'cue-memory', name: 'Cue', type: 'app', src: 'cue.app.js', icon: 'cue.img', version: '0.1.0', files: 'cue.app.js,cue.img,cue.info' }) },
       ];
       for (const file of files) {
         onProgress(`Uploading ${file.name}…`);
@@ -319,6 +320,10 @@ export class BangleConnection {
           let checksum = 0;
           for (const byte of part) checksum = (checksum + byte) >>> 0;
           await command(`var s=require('Storage').read(${JSON.stringify(file.name)},${offset},${part.length}),n=0;if(s===undefined||s.length!==${part.length})throw new Error('File verification failed: read');for(var i=0;i<s.length;i++)n=(n+s.charCodeAt(i))>>>0;if(n!==${checksum})throw new Error('File verification failed: checksum');s=undefined`, `BM_VERIFY_${fileIndex}_${offset}`);
+        }
+        if (file.name === 'cue.icon.js') {
+          onProgress('Installing watch icon…');
+          await command(`var s=require('Storage'),i=E.toString(eval(s.read("cue.icon.js")));s.write("cue.img",i);if(s.read("cue.img")!==i)throw new Error("Icon verification failed");s.erase("cue.icon.js");s=i=undefined`, 'BM_ICON_READY');
         }
       }
       onProgress('Launching app and waiting for its BLE READY signal…');

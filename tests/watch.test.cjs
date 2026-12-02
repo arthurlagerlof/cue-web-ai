@@ -11,6 +11,8 @@ function loadWatch({ parseJson, connected = true } = {}) {
   const writes = [];
   const stored = {};
   const drawings = [];
+  const images = [];
+  const circles = [];
   const timers = new Map();
   let now = 10000;
   let nextTimer = 1;
@@ -31,7 +33,11 @@ function loadWatch({ parseJson, connected = true } = {}) {
     decodeURIComponent: undefined,
     encodeURI: undefined,
     decodeURI: undefined,
-    E: { toString: bytes => { asciiDecodes++; return Buffer.from(bytes).toString('latin1'); } },
+    E: {
+      toString: bytes => { asciiDecodes++; return Buffer.from(bytes).toString('latin1'); },
+      toArrayBuffer: value => Uint8Array.from(value, char => char.charCodeAt(0)).buffer,
+    },
+    atob: value => Buffer.from(value, 'base64').toString('latin1'),
     require: () => ({ read: key => stored[key], write: (key, value) => { stored[key] = value; } }),
     LoopbackA: { setConsole: () => {} },
     Bangle: {
@@ -63,8 +69,10 @@ function loadWatch({ parseJson, connected = true } = {}) {
       setFont: (name, size) => { fontSize = size || 12; },
       setFontAlign: () => {},
       setColor: () => {},
+      toColor: value => value,
       fillRect: () => {},
-      fillCircle: () => {},
+      fillCircle: (...args) => circles.push(args),
+      drawImage: (image, x, y) => images.push({ image, x, y }),
       drawCircle: () => {},
       drawRect: () => {},
       drawLine: () => {},
@@ -76,7 +84,7 @@ function loadWatch({ parseJson, connected = true } = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'watch', 'bangle-app.js'), 'utf8'), context, { filename: 'bangle-app.js' });
   writes.length = 0;
   return {
-    context, listeners, uartListeners, bleListeners, writes, stored, drawings, asciiDecodes: () => asciiDecodes,
+    context, listeners, uartListeners, bleListeners, writes, stored, drawings, images, circles, asciiDecodes: () => asciiDecodes,
     advance: ms => {
       const target = now + ms;
       while (true) {
@@ -112,9 +120,42 @@ test('ready screen shows only the tap instruction', () => {
   assert.ok(!watch.drawings.includes('Hold for a longer'));
 });
 
+test('status screens show the appropriate fox while preserving the navigation dot', () => {
+  const watch = loadWatch();
+  const lastImage = () => watch.images[watch.images.length - 1];
+  const bitmap = () => Buffer.from(lastImage().image.buffer).toString('base64');
+  assert.deepEqual([lastImage().x, lastImage().y, lastImage().image.width, lastImage().image.height, lastImage().image.bpp], [48, 29, 80, 80, 2]);
+  assert.equal(lastImage().image.buffer.byteLength, 1600);
+  const normal = bitmap();
+
+  watch.listeners.touch[0](1, { x: 88, y: 73 });
+  const thinking = bitmap();
+  assert.notEqual(thinking, normal);
+  assert.deepEqual(watch.circles.at(-1), [11, 12, 3]);
+
+  watch.uartListeners.data[0](frame(2, 1, 0, 2, [65]));
+  const writing = bitmap();
+  assert.notEqual(writing, thinking);
+  assert.notEqual(writing, normal);
+
+  sendDocument(watch, { schema: 'cue.display', version: 1, state: 'success', pages: [{ elements: [] }] }, 2);
+  const happy = bitmap();
+  assert.equal(new Set([normal, thinking, writing, happy]).size, 4);
+
+  for (const [id, state] of [[3, 'empty'], [4, 'error']]) {
+    sendDocument(watch, { schema: 'cue.display', version: 1, state, pages: [{ elements: [] }] }, id);
+    assert.equal(bitmap(), normal);
+  }
+  watch.listeners.touch[0](1, { x: 11, y: 12 });
+  assert.equal(bitmap(), normal);
+  assert.ok(watch.drawings.includes('Tap for last 10 seconds'));
+});
+
 test('disconnected watch blocks input and shows the tap instruction only after connecting', () => {
   const watch = loadWatch({ connected: false });
   assert.ok(watch.drawings.includes('DISCONNECTED'));
+  assert.equal(watch.images.length, 0);
+  assert.deepEqual(watch.circles.at(-1), [11, 12, 3]);
   assert.ok(watch.drawings.some(line => line.includes('Connect Cue over')));
   assert.ok(!watch.drawings.includes('Tap for last 10 seconds'));
   watch.listeners.touch[0](1, { x: 88, y: 73 });
@@ -128,9 +169,11 @@ test('disconnected watch blocks input and shows the tap instruction only after c
   assert.ok(watch.drawings.includes('THINKING...'));
 
   watch.drawings.length = 0;
+  watch.images.length = 0;
   watch.writes.length = 0;
   watch.bleListeners.disconnect[0]();
   assert.ok(watch.drawings.includes('DISCONNECTED'));
+  assert.equal(watch.images.length, 0);
   assert.ok(!watch.drawings.includes('Tap for last 10 seconds'));
   watch.listeners.touch[0](1, { x: 88, y: 73 });
   assert.equal(watch.writes.length, 0);

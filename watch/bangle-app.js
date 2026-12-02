@@ -305,24 +305,37 @@
       g.drawString(title, BM_SCREEN_WIDTH - 8, 8);
     }
   }
+  function bmDrawFox(state) {
+    var data;
+    // Fox images are 80x80, 2bpp, indexed black/orange/cream/white.
+    if (state === 'normal') data = '/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////+a///////////////pv////////4Ar////////////+gA/////////BAC///////////+gBC////////4FUAv/////////+gBVL////////hVVAb/////////gFVUP///////9FVVQL////////gFVVQv///////wUBVUL///////4BVVFC///////+BSgVUC//////+BVUAVL///////4FKpFUC//////gVUGoUf///////hUqqBUC/////wFVGqhQ///////+FWqqhVC+qqq8BVCqqFD///////4VaqqgVBAAAAAVRqqoUP///////hVqqqkQAAVQAAUqqqhQv//////+FWqqqgBVVVVVAGqqqFC///////4VaqqgBVVVVVVQCqqoUP///////hUqqkBVVVVVVVUBqqhQ///////+FSqoBVVVVVVVVVAqqFD///////4FaqAVVVVVVVVVVQqoUv///////gVagVVVVVVVVVVVQqhS////////BUoFVVVVVVVVVVVQpUL///////+FQBVVVVVVVVVVVVQhQ////////4FQVVVVVVVVVVVVVQFL////////wUFVVVVVVVVVVVVVQQv////////hQVVVVVVVVVVVVVVAD////////+AFVVVVVVVVVVVVVVAv////////9BVVVVVVVVVVVVVVVC/////////4FVVVVVVVVVVVVVVUL/////////BVVVVVVVVVVVVVVVUP////////4FVUAAVVVVVVVQAFVQv///////+BVQaqkFVVVVVCqqBVQv///////0VUaqqqFVVVVCqqqgVR///////+BUKqqqqFVVVRqqqqkVC///////gVKqqqaqFVVUaqqqqoFC//////4BCqqqACqFVVSpAKqqqAC/////6AGqqqkKGpVVUqigKqqqgCv////AaqqqqAoKoVVWpKAqqqqqA////+KqqqqoAAqlVUqoACqqqqqL////4aqqqqoAKqgACqgAaqqqqk/////4qqqqqkCqoAAKqgGqqqqpL/////wqqqqqqqqkAAqqqqqqqqC//////gqqqqqqqqgAKqqqqqqqkK/////4KqqqqqqqqoKqqqqqqqqoL/////gqqqqqqqoKgaCqqqqqqqgv/////gqqqqqqqoAAAqqqqqqqpL//////hqqqqqqqoCkKqqqqqqqi///////hqqqqqqqqqqqqqqqqqov///////hqqqqqqqqqqqqqqqqpL////////gqqqqqqqqqqqqqqqqS/////////gqqqqqqqqqqqqqqqgv/////////gqqqqqqqqqqqqqqoL//////////gKqqqqqqqqqqqqpC///////////4GqqqqqqqqqqqqC////////////6CqqqqqqqqqqqCv////////////+AaqqqqqqqqpAv//////////////oBqqqqqqqoCv///////////////+ACqqqqqACv/////////////////qAAAAAAq////////////////////qqAKqv///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==';
+    else if (state === 'thinking') data = '/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////gv////////////////////////4Av///////////////////////4FQv///////////+v/////////+BVS////////////gK/////////gVVC///////////4EAv///////8FVVL///////////hVQL///////BVVUP//////////8FVUL//////4VUBUv//////////xVVVC/////+FVCFS//////////+FVVVC/////wVQoFD//////////4VRVVC////+FVKoUP//////////hUAVVQ////hVRqhUv/////////+FSgVVQ///8FVKqFS//////////wVKoVVR/6qgVSqoVL//////////BUqoFVSgAAAAKqhUv/////////8FSqoFVQBVVVQCqFS//////////wVKqoVVVVVVVVAoVL//////////BUqqoVVVVVVVVQBUv/////////8FSqqgVVVVVVVVUBS//////////4VKqoFVVVVVVVVVBL//////////hUqqFVVVVVVVVVVAv/////////+FQqhVVVVVVVVVVVC//////////4VSoVVVVVVVVVVVVH//////////wVKBVVVVVVVVVVVFL//////////hUEVVVVVVVVVVVBUP/////////+FUFVVVVVVVVVVAVUv/////////8FVVVVVVVVVVVUFVQv/////////0VVVVVVVVVVVVVVAC//////////hVVVVVVVVVVVVVBqD//////////BVVVVVVQAVVVVQqqL/////////+FVVVVVVUAVVVUKqpL/////////8FVVVVAABVVVVSkqoP/////////4VVVUCqqQVVVUoBqoL/////////RVVUGqqqoFVVSQoqoL////////8VVVGqqqWpFVVIACqoC////////hVVCqqqgCqFVVkAKqqD///////8FVRqqqoDiqFVGgAqqov///////hVQqqqqgAKqFQKgKqqi///////4FUKqqqqAAqpAAKqqqov//////+BUKqqqqoACqoAAqqqqAv//////gAKqqqqqoAqqgAKqqqoC//////8AqqqqqqqqqqqkBqqqqpP//////4qqqqqqqqqqqqoKqqqqi///////wqqqqqqqqqqqqkqqqqpL///////wqqqqqqqqqqqpBqqqqi////////4KqqqqqqqqqqCiqqqoP///////+gKqqqqqqqqqoqqqqqC////////4Kqqqqqqqqqqqqqqqkv////////4qqqqqqqqqqqqqqqqL/////////wqqqqqqqqqqqAKqqS//////////4aqqqqqqqqqgAqqkv//////////4KqqqqqqkKoACqoL///////////4KqqqqqqAKAAqqC////////////+CqqqqqoAAAGqC/////////////+AqqqqqgAAAqAv//////////////gGqqqqAAACAv///////////////6AaqqoAAAAv/////////////////kAGqgAAAL//////////////////+oAAAAAAv////////////////////6gAAAA//////////////////////AAAAD/////////////////////9AAAAv/////////////////////4AAAC//////////////////////wAAAv//////////////////////wAAL///////////////////////4AL////////////////////////+r/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==';
+    else if (state === 'writing') data = '///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////r/////////4L//////////////gK////////4AP/////////////8FC///////4FUv/////////////hVQ//////+BVS/////////////9FVQv/////gVVD/////////////xVVQv////4VUFP////////////+FRVQv///+FVAUv////////////4UBVQv///gVRhS/////////////FSgVQ///8FUaFL////////////4VKhVS///hVGoUv////////////hUqhVS6qoFQqhS////////////+FSqhVAAAAAKqFL////////////4VKqBVFVVVAaoUv////////////hRqqFVVVVVUKhS////////////+FGqoFVVVVVVCFL////////////4UaqBVVVVVVVAU/////////////hUqgVVVVVVVVBD////////////+FSoVVVVVVVVVAv////////////4VKFVVVVVVVVVC/////////////hUgVVVVVVVVVVL////////////+FQFVVVVVVVVVUP////////////8VRVVVVVVVVVVUv////////////wVVVVVVVVVVVVQ/////////////hVVVVVVVVVVQQC////////////+FVVVVVUVVVUAqD////////////8FVVVVVUBVVQaqL////////////4VVVUAAVFVVCqpL////////////hVVUKqpBVVUpqoL///////////4VVUKqqqhVVSCqpC///////////hVUKqqqahVUgEqqD//////////4VVGqqqQGhVSACqpP//////////BVCqqqoCKhVKAqqi//////////4VCqqqqgAqgAKGqoP/////////8ACqqqqqACqAAqqqQv/////////gaqqqqqqAqqACqqqi//////////CqqqqqqqqqqAqqqpP/////////+CqqqqqqqqqqKqqqi//////////+CqqqqqqqqqgaqqoP//////////9CqqqqqqkaoYqqqS///////////gqqqqqqqAKqqqqov///////////iqqqqqqoAqqqqqL////////////SqqqqqqgAqqqqi/////////////iqqqqqqgBqqqov/////////////hqqqqqqACqqpL//////////////gqqqqqgAAqqC///////////////4KqqkAAAAqC////////////////6CqoAAAAAAv////////////////+gKQAAAAAv//////////////////6AAAAAAf////////////////////gAAAAA/6//////////////////+AAAAAC/v//////////////////8AAAAAD4///////////////////4AAAKAPr///////////////////wAvq/g6////////////////////qv//rqAq//////////////////////8rqr///////////////////////+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==';
+    else data = '/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////r///////////////6/////////4Cv/////////////oC/////////BAL////////////gAL////////8FQC///////////gBUP////////hVUC//////////gFVQ////////+EBVAv////////4FVBS////////4SkVQv///////4BVChL////////BKpFQv//////+BVCqEv///////8EqqFQP/////+AVSqoS////////wSqqRUL/////gVRqqhL////////BKqqhUL////4FUqqqEv///////8EqqqhULqqquBVKqqoS////////wSqqqhUAAAAAVCqqqlL////////BaqqqgABVVQABqqqpQ////////+FKqqoAVVVVVQGqqqhD////////4UqqpAVVVVVVUCqqqEv////////gWqqAVVVVVVVVAqqlC/////////BSqgVVVVVVVVVAqqEP////////+FKoFVVVVVVVVVQqpS/////////4VKBVVVVVVVVVVQqEP/////////wUQVVVVVVVVVVVQpS//////////hUFVVVVVVVVVVVQEL/////////+BBVVVVVVVVVVVVQS//////////+AVVVVVVVVVVVVVAL//////////4BVVVVVVVVVVVVVC///////////wVVVVVVVVVVVVVVL//////////+BVVAAVVVVVBQFVUP//////////4VVGqpFVVVSqqRVUv/////////+BVGqqqFVVUqqqkVQv/////////wVSqqqqFVVKqqqoVS/////////+FRqqqqpVVWqqqqpFC/////////gUqqqAqoVVKqAqqqRC////////oAqqqgAqhVUqgAqqqkCv//////4BqqqqKgqlVaoKSqqqqAv//////iqqqqqqqqFUqqqqqqqqT///////SqqqqqqqoACqqqqqqqov//////+KqqqqqqqgAKqqqqqqqD///////+GqqqqqqqAAqqqqqqqgv///////oKqqqqqqqAKqqqqqqqC///////+CqqqqqqoqCoqqqqqqqD///////+KqqqqqqgQBCqqqqqqov///////+aqqqqqqAAAKqqqqqqb////////+qqqqqqoAAAqqqqqqp/////////8qqqqqqgAACqqqqqqL/////////4qqqqqqAAAaqqqqqm//////////4qqqqqqAACqqqqqpv//////////4qqqqqoFUKqqqqqn///////////4qqqqqoVSqqqqqp////////////4qqqqqoAqqqqqpf////////////4aqqqqqqqqqqqL/////////////+Kqqqqqqqqqqi//////////////+Wqqqqqqqqqiv///////////////hqqqqqqqqlv////////////////5Kqqqqqqiv/////////////////+laqqqpGv///////////////////6pAAGq///////////////////////6v/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==';
+    g.drawImage({
+      width: 80, height: 80, bpp: 2,
+      palette: new Uint16Array([g.toColor('#14100e'), g.toColor('#ed7200'), g.toColor('#f5d6bf'), g.toColor('#ffffff')]),
+      buffer: E.toArrayBuffer(atob(data))
+    }, (BM_SCREEN_WIDTH - 80) / 2, 29);
+  }
   function bmDrawHome() {
     g.setFont('Vector', 13);
     g.setFontAlign(-1, -1);
     g.drawString('Cue.', 12, 10);
-    g.fillCircle(BM_SCREEN_WIDTH / 2, 73, 7);
+    bmDrawFox('normal');
     g.setFontAlign(0, -1);
     g.setFont('Vector', 13);
-    g.drawString('Tap for last 10 seconds', BM_SCREEN_WIDTH / 2, 111);
+    g.drawString('Tap for last 10 seconds', BM_SCREEN_WIDTH / 2, 117);
   }
   function bmDrawThinking() {
     bmLogo();
-    g.fillCircle(BM_SCREEN_WIDTH / 2, 63, 5);
+    bmDrawFox('thinking');
     g.setFont('Vector', 16);
     g.setFontAlign(0, -1);
-    g.drawString('THINKING...', BM_SCREEN_WIDTH / 2, 81);
+    g.drawString('THINKING...', BM_SCREEN_WIDTH / 2, 112);
     if (BM_CONTEXT) {
       g.setFont('Vector', 11);
-      bmDrawWrappedCentered(BM_CONTEXT, BM_SCREEN_WIDTH / 2, 108, BM_SCREEN_WIDTH - 32, 3);
+      bmDrawWrappedCentered(BM_CONTEXT, BM_SCREEN_WIDTH / 2, 133, BM_SCREEN_WIDTH - 32, 3);
     }
   }
   function bmDrawWrappedCentered(text, centerX, y, maxWidth, maxLines) {
@@ -339,15 +352,15 @@
     g.setFontAlign(0, -1);
     for (var i = 0; i < lines.length && i < maxLines; i++) g.drawString(lines[i], centerX, y + i * 15);
   }
-  function bmDrawState(label, context) {
+  function bmDrawState(label, context, fox) {
     bmLogo();
-    g.fillCircle(BM_SCREEN_WIDTH / 2, 63, 5);
+    if (fox) bmDrawFox(fox);
     g.setFont('Vector', 16);
     g.setFontAlign(0, -1);
-    g.drawString(label, BM_SCREEN_WIDTH / 2, 81);
+    g.drawString(label, BM_SCREEN_WIDTH / 2, fox ? 112 : 81);
     if (context) {
       g.setFont('Vector', 11);
-      bmDrawWrappedCentered(context, BM_SCREEN_WIDTH / 2, 108, BM_SCREEN_WIDTH - 32, 3);
+      bmDrawWrappedCentered(context, BM_SCREEN_WIDTH / 2, fox ? 133 : 108, BM_SCREEN_WIDTH - 32, 3);
     }
   }
   function bmDrawRows() {
@@ -414,7 +427,7 @@
     if (!BM_CONNECTED) bmDrawState('DISCONNECTED', 'Connect Cue over Bluetooth.');
     else if (BM_STATE === 'home') bmDrawHome();
     else if (BM_STATE === 'thinking') bmDrawThinking();
-    else if (BM_STATE === 'loading') bmDrawState('LOADING...', 'Response ready. Sending to watch.');
+    else if (BM_STATE === 'loading') bmDrawState('LOADING...', 'Response ready. Sending to watch.', 'writing');
     else if (BM_STATE === 'confirmation') bmDrawConfirmation();
     else if (BM_STATE === 'clarification') {
       bmDrawResult();
@@ -424,9 +437,9 @@
       g.setFontAlign(1, -1);
       g.drawString('Speak instead', BM_SCREEN_WIDTH - 10, BM_SCREEN_HEIGHT - 25);
     }
-    else if (BM_STATE === 'empty') bmDrawState('NO RESULTS', BM_CONTEXT);
-    else if (BM_STATE === 'error') bmDrawState('ERROR', BM_CONTEXT);
-    else if (BM_STATE === 'success') bmDrawState('SUCCESS', BM_CONTEXT);
+    else if (BM_STATE === 'empty') bmDrawState('NO RESULTS', BM_CONTEXT, 'normal');
+    else if (BM_STATE === 'error') bmDrawState('ERROR', BM_CONTEXT, 'normal');
+    else if (BM_STATE === 'success') bmDrawState('SUCCESS', BM_CONTEXT, 'happy');
     else bmDrawResult();
   }
   function bmReceive(data) {

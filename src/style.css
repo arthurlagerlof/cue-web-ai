@@ -92,7 +92,7 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
 .watch-model-hero { z-index: 1; }
 .hero-fox { position: absolute; z-index: 2; top: 0; left: 0; width: 512px; height: 512px; transform-origin: 0 0; visibility: hidden; pointer-events: none; }
 .hero-fox svg { position: absolute; top: 16.5%; left: 16.5%; display: block; width: 67%; height: 67%; overflow: visible; }
-.hero-copy { position: relative; z-index: 1; width: 40%; color: rgb(calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0)))); text-align: center; opacity: 0; transform: translateY(8vh); transition: opacity 180ms ease; pointer-events: none; }
+.hero-copy { position: relative; z-index: 1; width: 40%; color: rgb(calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0))) calc(255 * (1 - var(--intro-daylight, 0)))); text-align: center; opacity: 0; transform: translateY(8vh); pointer-events: none; }
 .landing-hero.hero-intro-landed .hero-copy { opacity: 1; }
 .hero-copy h1 { margin: 0; font-size: clamp(5rem, 12vw, 12rem); font-weight: 500; letter-spacing: -0.085em; line-height: 0.9; }
 

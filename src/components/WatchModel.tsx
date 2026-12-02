@@ -124,7 +124,7 @@ function loadModel() {
   return modelAsset;
 }
 
-function drawDisplay(context: CanvasRenderingContext2D, display: DisplayText) {
+function drawDisplay(context: CanvasRenderingContext2D, display: DisplayText, textOpacity = 1) {
   const { width, height } = context.canvas;
   context.clearRect(0, 0, width, height);
   context.fillStyle = '#ffffff';
@@ -132,6 +132,7 @@ function drawDisplay(context: CanvasRenderingContext2D, display: DisplayText) {
   context.fillStyle = '#000000';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
+  context.globalAlpha = textOpacity;
 
   const title = display.title.length > 18 ? `${display.title.slice(0, 17)}…` : display.title;
   context.font = 'bold 92px "Century Gothic", "Avenir Next", sans-serif';
@@ -158,6 +159,7 @@ function drawDisplay(context: CanvasRenderingContext2D, display: DisplayText) {
     context.font = 'bold 38px "Century Gothic", "Avenir Next", sans-serif';
     context.fillText(display.action, width / 2, height * 0.77, width * 0.82);
   }
+  context.globalAlpha = 1;
 }
 
 function drawBootDisplay(context: CanvasRenderingContext2D, pixelCanvas: HTMLCanvasElement, fade = 0) {
@@ -189,6 +191,7 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
   const displayCanvasRef = useRef<HTMLCanvasElement>();
   const displayTextureRef = useRef<CanvasTexture>();
   const bootCanvasRef = useRef<HTMLCanvasElement>();
+  const screenTextFadeStartRef = useRef<number>();
   const heroIntroStartedRef = useRef(mode !== 'hero');
   const actionRef = useRef(onScreenAction);
   const introStartRef = useRef(onIntroStart);
@@ -410,6 +413,15 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
           modelGroup.rotation.z = Math.sin(time / 3100) * 0.12 * idle + exit * Math.PI / 2;
           model.rotation.y = -0.55 * idle;
         }
+        if (mode === 'hero' && screenTextFadeStartRef.current !== undefined && displayRef.current.action) {
+          const fade = Math.min((time - screenTextFadeStartRef.current) / 350, 1);
+          const context = displayCanvasRef.current?.getContext('2d');
+          if (context) {
+            drawDisplay(context, displayRef.current, fade);
+            if (displayTextureRef.current) displayTextureRef.current.needsUpdate = true;
+          }
+          if (fade >= 1) screenTextFadeStartRef.current = undefined;
+        }
         renderer.render(scene, camera);
         if (mode === 'hero' && screenSurface && hero) {
           const quad = projectScreenSurface(screenSurface, camera, renderer.domElement);
@@ -540,6 +552,9 @@ export default function WatchModel({ mode, title, message, action, onScreenActio
       drawBootDisplay(context, bootCanvasRef.current);
     } else if (mode === 'hero' && heroIntroStartedRef.current && !action) {
       drawDisplay(context, { title: '', message: '' });
+    } else if (mode === 'hero' && action) {
+      screenTextFadeStartRef.current = performance.now();
+      drawDisplay(context, { title, message, action }, 0);
     } else {
       drawDisplay(context, { title, message, action });
     }

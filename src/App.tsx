@@ -15,6 +15,7 @@ import { isLocalWorkflowContinuation, shouldUseCloudWhileLoading } from './intel
 import { clarificationHasCompletedSideEffects, clarificationRestart } from './intelligence/toolIntelligence.js';
 import { navigateTo } from './navigation';
 import watchAppSource from '../watch/bangle-app.js?raw';
+import watchIconSource from '../watch/app-icon.js?raw';
 import type { StorageValue } from './storage/storage';
 import {
   beginRequestMeasurement,
@@ -1335,7 +1336,7 @@ export default function App() {
         const name = await watch.connect();
         setWatchName(name); log(`Connected: ${name}`);
       }
-      await watch.installWatchApp(watchAppSource, setInstallStatus);
+      await watch.installWatchApp(watchAppSource, watchIconSource, setInstallStatus);
       log('Watch app and metadata installed and verified');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
