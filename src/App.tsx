@@ -583,7 +583,7 @@ export default function App() {
       if (conversationHistory.length) log(`Including ${conversationHistory.length} recent chat messages in OpenRouter context`);
       if (directAnswer) {
         log('OpenRouter direct answer started without a tool plan');
-        response = await answerWithOpenRouter({ request, conversationHistory, onCall: onExternalCall }).then(text => ({
+        response = await answerWithOpenRouter({ request, conversationHistory, runtime, onCall: onExternalCall }).then(text => ({
           kind: 'direct_answer',
           text,
           state: {
@@ -1158,6 +1158,15 @@ export default function App() {
     await showRestartedDocument(clarificationHasCompletedSideEffects(state));
   }
 
+  async function cancelConfirmation() {
+    if (!pendingConfirmationRef.current) return;
+    const state = await getConversationState();
+    appendUserMessage('Cancel');
+    await cancelPendingOperation();
+    setTranscriptInput('');
+    await showRestartedDocument(clarificationHasCompletedSideEffects(state));
+  }
+
   async function resetDemoData() {
     if (!window.confirm('Reset this demo session to the committed synthetic baseline?')) return;
     setBusy(true);
@@ -1495,7 +1504,10 @@ export default function App() {
             : <div className="app-chat-message app-chat-assistant" key={entry.id}>
               <strong>Cue</strong>
               <DisplayDocumentView document={entry.document} onAction={!busy && entry.document === displayDocument ? action => void dispatchDocumentAction(action) : undefined} />
-              {entry.document === displayDocument && pendingConfirmation && <button disabled={busy} onClick={() => void confirmPendingAction()}>Confirm local mock action</button>}
+              {entry.document === displayDocument && pendingConfirmation && <>
+                <button disabled={busy} onClick={() => void confirmPendingAction()}>Confirm local mock action</button>
+                <button disabled={busy} onClick={() => void cancelConfirmation().catch(error => log(`Could not cancel pending operation: ${error instanceof Error ? error.message : String(error)}`))}>Cancel</button>
+              </>}
               {entry.document === displayDocument && pendingClarification && <button disabled={busy} onClick={() => void restartClarification().catch(error => log(`Could not restart pending request: ${error instanceof Error ? error.message : String(error)}`))}>Start over</button>}
             </div>)}
           {displayDocument?.state === 'loading' && <div className="app-chat-message app-chat-assistant"><strong>Cue</strong><p>Working…</p></div>}
@@ -1555,7 +1567,6 @@ export default function App() {
       </div>
       <p className="app-buffer-status">Rolling buffer: {buffer.toFixed(1)} / 10.0 seconds · {audio.sampleRate || '—'} Hz</p>
       {checkingGpu && <p role="status">Checking GPU performance to choose defaults…</p>}
-      <p className="app-modal-note">Local Whisper sends the recording to Cloudflare if it cannot run. Cloud only always sends the recording to Cloudflare.</p>
       {status.transcribe !== 'Not started' && <p className="app-modal-status" role="status">{status.transcribe}</p>}
       <div className="app-hold-capture">
         <button onClick={() => void toggleMicrophone()}>{recording ? 'Stop microphone' : 'Start microphone'}</button>
@@ -1625,6 +1636,7 @@ export default function App() {
           const value = event.target.value;
           if (value === 'cloud' || value === 'tiny' || value === 'base' || value === 'small') { asrModelChosen.current = true; setAsrModel(value); asrModelRef.current = value; }
         }}>{Object.entries(ASR_MODELS).map(([size, model]) => <option key={size} value={size}>{model.label}</option>)}<option value="cloud">Cloud only — Cloudflare Whisper</option></select></label>
+        <p className="app-modal-note">Local Whisper sends the recording to Cloudflare if it cannot run. Cloud only always sends the recording to Cloudflare.</p>
         <p className="app-modal-note">Tool availability and demo data are stored locally in this browser.</p>
         <div className="app-modal-actions app-utility-actions">
           <button disabled={busy} onClick={() => void exportLocalBackup()}>Export local backup</button>

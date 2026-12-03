@@ -108,6 +108,7 @@ test('OpenRouter plan request contains the tool catalog but no local provider re
     assert.equal(Object.hasOwn(requestBody, 'apiKey'), false);
     assert.equal(usageCalls, 1);
     const prompt = requestBody.prompt;
+    assert.match(prompt, /You are Cue, a personal assistant users access through a web app or an optional Bangle\.js smartwatch/);
     assert.match(prompt, /Minimize internal reasoning/);
     assert.match(prompt, /Return the required JSON directly/);
     assert.match(prompt, /anki\.search_cards/);
@@ -122,6 +123,31 @@ test('OpenRouter plan request contains the tool catalog but no local provider re
   } finally {
     global.fetch = originalFetch;
   }
+});
+
+test('OpenRouter receives relevant bundled Cue docs and the Cue documentation tool', async t => {
+  const { planWithOpenRouter } = await import('../src/intelligence/openRouter.js');
+  const runtime = testRuntime();
+  runtime.registryData.data.knowledge = {
+    cueDocs: [{
+      id: 'cue-doc-local-ai',
+      title: 'Cue local AI',
+      content: 'Cue uses browser-local MiniLM embeddings for tool retrieval, not local generative chat.',
+      keywords: ['AI', 'embeddings'],
+      source: 'README.md#run-locally',
+    }],
+  };
+  let prompt;
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    prompt = JSON.parse(options.body).prompt;
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      kind: 'direct_answer', question: null, text: 'Cue uses local embeddings for retrieval.', operations: [],
+    }) } }] }), { status: 200 });
+  });
+  await planWithOpenRouter({ request: 'How does Cue local AI work?', context: {}, runtime });
+  assert.match(prompt, /cue\.search_docs/);
+  assert.match(prompt, /Cue uses browser-local MiniLM embeddings/);
+  assert.match(prompt, /use cueDocumentation below as the source of truth/);
 });
 
 test('planner allows generated Anki content while retaining confirmation and private-data safeguards', async t => {
@@ -234,7 +260,7 @@ test('direct answers send the original request as conversational text even with 
   for (const index of [0, 2]) {
     assert.deepEqual(upstreamRequests[index].response_format, { type: 'json_object' });
     assert.match(upstreamRequests[index].messages[0].content, /direct_answer/);
-    assert.equal(upstreamRequests[index + 1].messages[0].content, `Answer naturally and concisely. Do not use tools.\n\n${request}`);
+    assert.equal(upstreamRequests[index + 1].messages[0].content, `You are Cue, a personal assistant users access through a web app or an optional Bangle.js smartwatch. Keep replies concise and clear for either interface, and use only the tools Cue provides.\n\nAnswer naturally and concisely. Do not use tools.\n\n${request}`);
     assert.equal(Object.hasOwn(upstreamRequests[index + 1], 'response_format'), false);
   }
   assert.match(upstreamRequests[2].messages[0].content, /"registeredTools":\[\]/);
@@ -295,7 +321,7 @@ test('direct text answers succeed without parsing or validating model JSON', asy
   assert.equal(answer, 'Its technique and mysterious expression make it distinctive.');
   assert.equal(upstreamRequests.length, 1);
   assert.equal(Object.hasOwn(upstreamRequests[0], 'response_format'), false);
-  assert.equal(upstreamRequests[0].messages[0].content, `Answer naturally and concisely. Do not use tools.\n\n${request}`);
+  assert.equal(upstreamRequests[0].messages[0].content, `You are Cue, a personal assistant users access through a web app or an optional Bangle.js smartwatch. Keep replies concise and clear for either interface, and use only the tools Cue provides.\n\nAnswer naturally and concisely. Do not use tools.\n\n${request}`);
 
   const followUp = "What's in second place?";
   const conversationHistory = [
@@ -330,7 +356,8 @@ test('clarification waits for a user response and retains context for a direct a
   const answer = await planWithOpenRouter({ request: 'The Mona Lisa', context: {}, runtime, priorState: clarification.state });
   assert.equal(answer.kind, 'direct_answer');
   assert.equal(answer.state.pendingReasoning, false);
-  assert.equal(requests[2].prompt, 'Answer naturally and concisely. Do not use tools.\n\nWhy is that painting special?\n\nWhich painting?\nThe Mona Lisa');
+  assert.match(requests[2].prompt, /^You are Cue, a personal assistant users access through a web app or an optional Bangle\.js smartwatch\./);
+  assert.match(requests[2].prompt, /Answer naturally and concisely\. Do not use tools\.\n\nWhy is that painting special\?\n\nWhich painting\?\nThe Mona Lisa$/);
 });
 
 test('web search is selected and dispatched as a registered tool', async t => {
@@ -518,6 +545,7 @@ test('server OpenRouter proxy uses its configured key and rejects client-supplie
       }), { status: 200 });
     },
   });
+
   assert.equal(result.statusCode, 200);
   assert.equal(upstream.options.headers.Authorization, 'Bearer server-only-key');
   assert.equal(upstream.url, 'https://openrouter.ai/api/v1/chat/completions');
@@ -540,6 +568,56 @@ test('server OpenRouter proxy uses its configured key and rejects client-supplie
     fetchImpl: async () => { throw new Error('Rejected input must not reach OpenRouter.'); },
   });
   assert.equal(rejected.statusCode, 400);
+});
+
+test('OPENAI_MODE selects the server-side OpenAI key and gpt-6-luna endpoint', async () => {
+  const { externalAiConfig, handleOpenRouterRequest } = await import('../netlify/functions/openrouter.mjs');
+  assert.deepEqual(externalAiConfig({}), {
+    provider: 'openrouter', apiKey: undefined, model: 'openrouter/free',
+  });
+  assert.deepEqual(externalAiConfig({ OPENAI_MODE: 'false', OPENROUTER_API_KEY: 'router-key' }), {
+    provider: 'openrouter', apiKey: 'router-key', model: 'openrouter/free',
+  });
+  const config = externalAiConfig({ OPENAI_MODE: 'true', OPENAI_API_KEY: 'openai-key', OPENROUTER_API_KEY: 'router-key' });
+  assert.deepEqual(config, { provider: 'openai', apiKey: 'openai-key', model: 'gpt-6-luna' });
+
+  let upstream;
+  const result = await handleOpenRouterRequest({
+    method: 'POST',
+    body: JSON.stringify({ prompt: 'Test prompt', maxTokens: 10 }),
+    clientIp: 'openai-provider-test',
+    ...config,
+    fetchImpl: async (url, options) => {
+      upstream = { url, options, body: JSON.parse(options.body) };
+      return new Response(JSON.stringify({
+        model: 'gpt-6-luna', choices: [{ message: { content: '{"kind":"direct_answer"}' } }],
+        usage: { prompt_tokens: 12, completion_tokens: 3 },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(upstream.url, 'https://api.openai.com/v1/chat/completions');
+  assert.equal(upstream.options.headers.Authorization, 'Bearer openai-key');
+  assert.equal(upstream.body.model, 'gpt-6-luna');
+  assert.equal(upstream.body.max_completion_tokens, 10);
+  assert.equal(Object.hasOwn(upstream.body, 'max_tokens'), false);
+  assert.equal(Object.hasOwn(upstream.body, 'temperature'), false);
+  assert.deepEqual(upstream.body.response_format, { type: 'json_object' });
+  assert.equal(JSON.parse(result.body).model, 'gpt-6-luna');
+});
+
+test('external proxy includes a bounded provider error message for request failures', async () => {
+  const { handleOpenRouterRequest } = await import('../netlify/functions/openrouter.mjs');
+  const result = await handleOpenRouterRequest({
+    method: 'POST',
+    body: JSON.stringify({ prompt: 'Test prompt', maxTokens: 10 }),
+    provider: 'openai',
+    apiKey: 'openai-key',
+    clientIp: 'openai-error-test',
+    fetchImpl: async () => new Response(JSON.stringify({ error: { message: "Unsupported parameter: 'temperature'" } }), { status: 400 }),
+  });
+  assert.equal(result.statusCode, 502);
+  assert.match(JSON.parse(result.body).error, /Unsupported parameter: 'temperature'/);
 });
 
 test('non-Dots model overrides retain their own reasoning settings', async () => {

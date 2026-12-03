@@ -1,5 +1,7 @@
-const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENAI_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = 'openrouter/free';
+const OPENAI_MODEL = 'gpt-6-luna';
 const MAX_BODY_BYTES = 102400;
 const MAX_PROMPT_BYTES = 100000;
 const MAX_RESPONSE_BYTES = 262144;
@@ -79,14 +81,19 @@ export async function handleOpenRouterRequest({
   headers = {},
   clientIp = 'unknown',
   apiKey,
-  model = DEFAULT_MODEL,
+  model,
+  provider = 'openrouter',
   fetchImpl = fetch,
   now = Date.now(),
 }) {
+  if (!['openai', 'openrouter'].includes(provider)) return jsonResponse(500, { error: 'External AI provider configuration is invalid.' });
+  const providerName = provider === 'openai' ? 'OpenAI' : 'OpenRouter';
+  const endpoint = provider === 'openai' ? OPENAI_ENDPOINT : OPENROUTER_ENDPOINT;
+  model ??= provider === 'openai' ? OPENAI_MODEL : DEFAULT_MODEL;
   if (method !== 'POST') return jsonResponse(405, { error: 'Method not allowed.' });
   if (!isSameOrigin(headers.origin, headers)) return jsonResponse(403, { error: 'Cross-origin requests are not allowed.' });
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
-    return jsonResponse(503, { error: 'OpenRouter is not configured on the server.' });
+    return jsonResponse(503, { error: `${providerName} is not configured on the server.` });
   }
   if (typeof body !== 'string' || new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) {
     return jsonResponse(400, { error: 'Request body is invalid or too large.' });
@@ -116,24 +123,29 @@ export async function handleOpenRouterRequest({
     'X-Cue-Model': model.trim(),
   };
   try {
-    const upstream = await fetchImpl(ENDPOINT, {
+    const openAiRequest = provider === 'openai';
+    const upstream = await fetchImpl(endpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey.trim()}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: model.trim(),
         messages: [{ role: 'user', content: request.prompt }],
-        ...(['dots-studio/dots-3-note-preview', 'dots-studio/dots-3-note-preview:free'].includes(model.trim())
+        ...(openAiRequest ? {} : ['dots-studio/dots-3-note-preview', 'dots-studio/dots-3-note-preview:free'].includes(model.trim())
           ? { reasoning: { enabled: false } }
           : {}),
-        max_tokens: request.maxTokens,
-        temperature: 0.1,
+        ...(openAiRequest ? { max_completion_tokens: request.maxTokens } : { max_tokens: request.maxTokens, temperature: 0.1 }),
         ...(request.responseFormat === 'text' ? {} : { response_format: { type: 'json_object' } }),
       }),
       signal: controller.signal,
       redirect: 'error',
     });
     if (!upstream.ok) {
-      return jsonResponse(502, { error: `OpenRouter request failed (HTTP ${upstream.status}).` }, telemetryHeaders);
+      let detail = '';
+      try {
+        const errorBody = JSON.parse(await readBounded(upstream));
+        if (typeof errorBody?.error?.message === 'string') detail = ` ${errorBody.error.message.slice(0, 500)}`;
+      } catch { /* Keep the status-only error when the provider response is not readable JSON. */ }
+      return jsonResponse(502, { error: `${providerName} request failed (HTTP ${upstream.status}).${detail}` }, telemetryHeaders);
     }
     const text = await readBounded(upstream);
     let response;
@@ -161,22 +173,29 @@ export async function handleOpenRouterRequest({
     }, { ...telemetryHeaders, 'X-Cue-Model': actualModel });
   } catch (error) {
     const message = error instanceof Error && error.name === 'AbortError'
-      ? 'OpenRouter did not respond within 55 seconds. Try again or use Web AI mode.'
-      : 'OpenRouter request failed.';
+      ? `${providerName} did not respond within 55 seconds. Try again or use Web AI mode.`
+      : `${providerName} request failed.`;
     return jsonResponse(502, { error: message }, telemetryHeaders);
   } finally {
     clearTimeout(timeout);
   }
 }
 
+export function externalAiConfig(env = process.env) {
+  if (String(env.OPENAI_MODE ?? '').toLowerCase() === 'true') {
+    return { provider: 'openai', apiKey: env.OPENAI_API_KEY, model: OPENAI_MODEL };
+  }
+  return { provider: 'openrouter', apiKey: env.OPENROUTER_API_KEY, model: env.OPENROUTER_MODEL || DEFAULT_MODEL };
+}
+
 export const handler = async event => {
+  const config = externalAiConfig();
   const result = await handleOpenRouterRequest({
     method: event.httpMethod,
     body: event.body ?? '',
     headers: event.headers ?? {},
     clientIp: event.headers?.['x-nf-client-connection-ip'] ?? event.headers?.['x-forwarded-for'] ?? 'unknown',
-    apiKey: process.env.OPENROUTER_API_KEY,
-    model: process.env.OPENROUTER_MODEL || DEFAULT_MODEL,
+    ...config,
   });
   return result;
 };

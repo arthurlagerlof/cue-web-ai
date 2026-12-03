@@ -4,6 +4,7 @@
   {"id":"en-anki-get-01","language":"en","request":"Open study card demo-card-104.","expectedToolId":"anki.get_card"},
   {"id":"en-anki-create-01","language":"en","request":"Add a new question and answer to my deck.","expectedToolId":"anki.create_card"},
   {"id":"en-knowledge-01","language":"en","request":"Find my saved notes that explain device-local machine learning.","expectedToolId":"knowledge.search"},
+  {"id":"en-cue-docs-01","language":"en","request":"How does Cue's local AI and tool retrieval work?","expectedToolId":"cue.search_docs"},
   {"id":"fi-knowledge-01","language":"fi","request":"Hae muistiinpanoista tietoa monikielisistä upotuksista.","expectedToolId":"knowledge.search"},
   {"id":"en-web-search-01","language":"en","request":"Look up recent articles online about safer automation.","expectedToolId":"web.search"},
   {"id":"fi-web-search-01","language":"fi","request":"Etsi internetistä tuoretta tietoa paikallisista malleista.","expectedToolId":"web.search"},

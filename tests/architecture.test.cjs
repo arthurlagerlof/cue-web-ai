@@ -65,9 +65,25 @@ function fakeEmbed(text) {
     const index = hash % vector.length;
     vector[index] += hash & 1 ? 1 : -1;
   }
+
   const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0)) || 1;
   return { vector: vector.map(value => value / norm), dimensions: 384 };
 }
+
+test('Cue documentation search returns matching bundled app docs with source metadata', async () => {
+  const knowledge = (await import('../src/providers/knowledge/index.js')).default;
+  const documents = [
+    { id: 'cue-doc-local-ai', title: 'Cue local AI', content: 'Cue uses browser-local MiniLM embeddings for tool retrieval, not local generative chat.', keywords: ['AI', 'embeddings'], source: 'README.md#run-locally' },
+    { id: 'cue-doc-watch', title: 'Cue watch', content: 'The optional watch is a Bluetooth interface.', keywords: ['Bangle.js'], source: 'README.md#architecture' },
+  ];
+  const result = await knowledge.execute('cue.search_docs', { query: 'Cue local AI embeddings' }, {
+    database: { getRecords: async (_providerId, recordType) => recordType === 'cueDocs' ? documents : [] },
+  });
+  assert.equal(result.document.title, 'Cue documentation');
+  assert.equal(result.data.documents.length, 1);
+  assert.equal(result.data.documents[0].source, 'README.md#run-locally');
+  assert.match(result.data.documents[0].content, /MiniLM embeddings/);
+});
 
 function localTestDatabase(registryData) {
   const embeddings = new Map();

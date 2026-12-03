@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv, type Plugin, type PreviewServer, type ViteDevServer } from 'vite';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { handleOpenRouterRequest } from './netlify/functions/openrouter.mjs';
+import { externalAiConfig, handleOpenRouterRequest } from './netlify/functions/openrouter.mjs';
 import { handleGlobalStats } from './netlify/functions/global-stats.mjs';
 import transcribe from './netlify/edge-functions/transcribe.js';
 
@@ -29,11 +29,11 @@ function transcriptionProxy(): Plugin {
   return { name: 'transcription-proxy', configureServer: middleware, configurePreviewServer: middleware };
 }
 
-function openRouterProxy(apiKey: string | undefined, model: string | undefined): Plugin {
+function openRouterProxy(config: ReturnType<typeof externalAiConfig>): Plugin {
   const middleware = (server: ViteDevServer | PreviewServer) => {
     server.middlewares.use('/api/openrouter', (req, res, next) => {
       if (req.method !== 'POST') {
-        void handleOpenRouterRequest({ method: req.method, body: '', headers: req.headers, apiKey, model })
+        void handleOpenRouterRequest({ method: req.method, body: '', headers: req.headers, ...config })
           .then(result => { res.writeHead(result.statusCode, result.headers); res.end(result.body); })
           .catch(next);
         return;
@@ -51,8 +51,7 @@ function openRouterProxy(apiKey: string | undefined, model: string | undefined):
           body,
           headers: req.headers,
           clientIp: req.socket.remoteAddress,
-          apiKey,
-          model,
+          ...config,
         }).then(result => { res.writeHead(result.statusCode, result.headers); res.end(result.body); })
           .catch(next);
       });
@@ -106,7 +105,7 @@ function securityHeaders(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
-    plugins: [securityHeaders(), transcriptionProxy(), openRouterProxy(env.OPENROUTER_API_KEY, env.OPENROUTER_MODEL), globalStatsProxy(env.DATABASE_URL)],
+    plugins: [securityHeaders(), transcriptionProxy(), openRouterProxy(externalAiConfig(env)), globalStatsProxy(env.DATABASE_URL)],
     optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },
     worker: { format: 'es' },
     server: { host: '127.0.0.1', port: 5173, strictPort: true },

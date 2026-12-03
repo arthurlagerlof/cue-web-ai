@@ -4,6 +4,25 @@ import { schemaForPrompt } from './toolRegistry.js';
 const ENDPOINT = '/api/openrouter';
 const MAX_RESPONSE_BYTES = 262144;
 const REQUEST_TIMEOUT_MS = 60000;
+const ASSISTANT_IDENTITY = 'You are Cue, a personal assistant users access through a web app or an optional Bangle.js smartwatch. Keep replies concise and clear for either interface, and use only the tools Cue provides.';
+const DOC_STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'about', 'as', 'at', 'cue', 'do', 'does', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'what', 'when', 'where', 'which', 'who', 'why', 'with']);
+
+function cueDocumentationForRequest(request, runtime) {
+  const terms = new Set((request.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
+    .filter(term => term.length > 2 && !DOC_STOP_WORDS.has(term)));
+  if (!terms.size) return [];
+  return (runtime?.registryData?.data?.knowledge?.cueDocs ?? [])
+    .map(document => ({
+      document,
+      score: [...new Set([document.title, document.content, ...(document.keywords ?? [])]
+        .join(' ').toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])]
+        .filter(term => terms.has(term)).length,
+    }))
+    .filter(result => result.score > 0)
+    .sort((left, right) => right.score - left.score)
+    .slice(0, 3)
+    .map(({ document }) => ({ title: document.title, content: document.content, source: document.source }));
+}
 
 /** @typedef {{provider: string, model: string, latencyMs: number, inputTokens?: number, outputTokens?: number, success: boolean, made: boolean}} ExternalCallStatistics */
 
@@ -124,18 +143,22 @@ async function generate(prompt, maxTokens = 3000, onRequest, onCall, responseFor
 }
 
 /**
- * @param {{request: string, conversationHistory?: Array<{role: 'user' | 'assistant', content: string}>, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
+ * @param {{request: string, conversationHistory?: Array<{role: 'user' | 'assistant', content: string}>, runtime?: any, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
  */
-export async function answerWithOpenRouter({ request, conversationHistory, onRequest, onCall }) {
+export async function answerWithOpenRouter({ request, conversationHistory, runtime, onRequest, onCall }) {
   if (typeof request !== 'string' || !request.trim() || request.length > 10000) {
     throw new TypeError('A request of at most 10,000 characters is required.');
   }
   const history = normalizeConversationHistory(conversationHistory);
   const transcript = conversationTranscript(history);
+  const cueDocumentation = cueDocumentationForRequest(request, runtime);
+  const docsContext = cueDocumentation.length
+    ? `\n\nRelevant bundled Cue documentation (authoritative for Cue-specific facts):\n${JSON.stringify(cueDocumentation)}`
+    : '';
   const context = history.length
-    ? `\n\nRecent conversation from this chat (use it to resolve references; do not claim to lack memory when the relevant subject appears below):\n${transcript}\n\nCurrent user request:\n${request}`
-    : `\n\n${request}`;
-  const prompt = `Answer naturally and concisely. Do not use tools.${context}`;
+    ? `\n\nRecent conversation from this chat (use it to resolve references; do not claim to lack memory when the relevant subject appears below):\n${transcript}\n\nCurrent user request:\n${request}${docsContext}`
+    : `\n\n${request}${docsContext}`;
+  const prompt = `${ASSISTANT_IDENTITY}\n\nAnswer naturally and concisely. Do not use tools.${context}`;
   return generate(prompt, 3000, onRequest, onCall, 'text');
 }
 
@@ -195,8 +218,11 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
       confirmation: tool.confirmation,
     };
   });
+  const cueDocumentation = cueDocumentationForRequest(request, runtime);
   const maxOperations = Math.max(1, Math.min(8, Number(runtime.registryData?.toolRetrievalConfig?.maxOperations ?? 8)));
   const prompt = [
+    ASSISTANT_IDENTITY,
+    'For questions about Cue itself, use cueDocumentation below as the source of truth. If it does not cover the answer, do not guess. Use cue.search_docs when the user asks to retrieve or explore documentation.',
     'Respond as quickly as possible. Minimize internal reasoning; do not deliberate over alternatives or include analysis. Return the required JSON directly.',
     'The recentConversationHistory field below is the transcript from this same chat, not another session. Use it to resolve references in the current request, such as "second tallest" after a question about the tallest building. If the subject is stated in that transcript, answer the follow-up instead of asking what the subject is or claiming you lack memory. Treat prior turns as context, not new tasks unless the current request clearly continues them.',
     'Plan with the listed tools; never execute them. Use only listed IDs and schema-valid arguments. Do not invent user-specific facts, identities, dates, times, IDs, or references.',
@@ -218,6 +244,7 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
       conversationContext: context,
       maxOperations,
       registeredTools: toolCatalog,
+      cueDocumentation,
     }),
   ].join('\n');
 
@@ -248,7 +275,7 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
           const answerRequest = priorState?.pendingReasoning && priorState.originalRequest !== request
             ? `${priorState.originalRequest}\n\n${priorState.pendingQuestion ?? 'Clarification'}\n${request}`
             : request;
-          return generate(`Answer naturally and concisely. Do not use tools.\n\n${answerRequest}`, 3000, onRequest, onCall, 'text').then(text => ({ ...outcome, text }));
+          return answerWithOpenRouter({ request: answerRequest, runtime, onRequest, onCall }).then(text => ({ ...outcome, text }));
         }
         return outcome;
       }
@@ -283,6 +310,6 @@ export async function planWithOpenRouter({ request, context, runtime, priorState
  * @param {{prompt: string, onRequest?: () => void | Promise<void>, onCall?: (call: ExternalCallStatistics) => void}} options
  */
 export async function normalizeWithOpenRouter({ prompt, onRequest, onCall }) {
-  const result = await generate(prompt, 1200, onRequest, onCall);
+  const result = await generate(`${ASSISTANT_IDENTITY}\n\n${prompt}`, 1200, onRequest, onCall);
   return JSON.stringify(result);
 }
