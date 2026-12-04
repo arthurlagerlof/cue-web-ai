@@ -66,7 +66,7 @@ function formatPercent(value: number | null) {
   return value === null ? '—' : `${value.toFixed(1)}%`;
 }
 
-const modeLabels = { web_ai: 'Local only', automatic: 'Automatic', dots3_always: 'Always OpenRouter' } as const;
+const modeLabels = { web_ai: 'Local only', automatic: 'Automatic', dots3_always: 'External only' } as const;
 const comparisonMetrics: Array<{
   label: string;
   field: keyof ModeStatistics;
@@ -230,7 +230,7 @@ export default function Landing() {
     : installed
       ? 'Continue to Cue'
       : connected
-        ? 'Install the Cue watch app'
+        ? 'Check the watch. Cue will only be installed or updated if needed.'
         : connectionStage === 'Ready to connect'
           ? 'Connect watch'
           : connectionStage === 'Requesting Bluetooth'
@@ -247,7 +247,7 @@ export default function Landing() {
     : installed
       ? 'Continue to Cue'
       : connected
-        ? 'Install Cue'
+        ? 'Check and install/update'
         : connectionStage === 'Connection failed' || connectionStage === 'Disconnected'
           ? 'Retry'
           : connectionStage === 'Ready to connect'
@@ -430,13 +430,13 @@ export default function Landing() {
           <p className="demo-watch-status" role="status">{watchStatus}</p>
           {connected
             ? <button className="primary-action" disabled={installing} onClick={() => installed ? navigateTo('/app') : void installOnWatch()}>
-              {installing ? 'Installing Cue…' : installed ? 'Continue to Cue' : 'Install Cue on watch'}
+              {installing ? 'Checking Cue…' : installed ? 'Continue to Cue' : 'Check and install/update Cue'}
             </button>
             : <button className="primary-action" disabled={connecting || !watch.bluetoothAvailable} onClick={() => void connectWatch()}>
               {connectionStage === 'Connection failed' || connectionStage === 'Disconnected' ? 'Retry connection' : connecting ? 'Connecting…' : 'Connect Bangle.js 2'}
             </button>}
           {!watch.bluetoothAvailable && <p className="demo-note">Web Bluetooth is unavailable in this browser. You can still use the demo without a watch.</p>}
-          {connected && <p className="demo-note">Installing Cue writes cue.app.js, cue.img and cue.info, temporarily uses cue.icon.js, then restarts the watch. It does not erase other stored apps or user settings.</p>}
+          {connected && <p className="demo-note">Cue checks the watch first, then installs or updates its files only if needed. Other stored apps and user settings are not erased.</p>}
           {installStatus && <p className="demo-watch-status" role="status">{installStatus}</p>}
 
           <div className="no-watch">

@@ -812,7 +812,7 @@ export default function App() {
       const requestNow = clockForRuntime(runtime);
       const context = { now: requestNow, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: navigator.language, weekStartsOn: 1 };
       if (aiModeRef.current === 'web_ai' && savedState?.pendingReasoning) {
-        const message = 'This request is awaiting hosted reasoning. Switch to Automatic or Always OpenRouter to continue, or cancel the pending request.';
+        const message = 'This request is awaiting hosted reasoning. Switch to Automatic or External only to continue, or cancel the pending request.';
         setPendingClarification(true);
         await showDocument(createDisplayDocument({
           id: 'cue-hosted-workflow-paused',
@@ -1378,7 +1378,7 @@ export default function App() {
   }
 
   async function installOnWatch() {
-    setInstalling(true); setInstallStatus('Preparing installation…');
+    setInstalling(true); setInstallStatus('Checking the watch for the current Cue app…');
     try {
       if (!watch.connected) {
         setWatchName('Connecting…');
@@ -1601,7 +1601,7 @@ export default function App() {
         <div className="app-modal-actions">
           <button className="app-primary-action" onClick={() => watch.connected ? watch.disconnect() : void connectWatch()}>{watch.connected ? 'Disconnect watch' : 'Connect Bangle.js'}</button>
           <button disabled={!watch.connected || testSending} onClick={() => void sendWatchTest()}>{testSending ? 'Sending test…' : 'Send test to watch'}</button>
-          <button disabled={installing} onClick={() => void installOnWatch()}>{installing ? 'Installing…' : 'Install Cue on watch'}</button>
+          <button disabled={installing} onClick={() => void installOnWatch()}>{installing ? 'Checking Cue…' : 'Check and install/update Cue'}</button>
         </div>
         {installStatus && <p role="status">{installStatus}</p>}
         <details className="app-download-options">
@@ -1629,9 +1629,9 @@ export default function App() {
         }}>
           <option value="web_ai">Web AI</option>
           <option value="automatic">Automatic</option>
-          <option value="dots3_always">Always OpenRouter</option>
+          <option value="dots3_always">External only</option>
         </select></label>
-        <p className="app-modal-note">Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. External requests can include recent chat history to resolve follow-ups. Always OpenRouter sends the request, recent chat history, and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
+        <p className="app-modal-note">Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. External requests can include recent chat history to resolve follow-ups. External only sends the request, recent chat history, and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
         <label>Whisper model<select value={asrModel} disabled={busy} onChange={event => {
           const value = event.target.value;
           if (value === 'cloud' || value === 'tiny' || value === 'base' || value === 'small') { asrModelChosen.current = true; setAsrModel(value); asrModelRef.current = value; }

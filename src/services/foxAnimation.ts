@@ -136,8 +136,8 @@ export function mountFoxAnimation(host: HTMLElement, onStage: (stage: 'screen' |
     if (hero) {
       shadow = hero.animate([
         { '--watch-shadow-x': '0px', '--watch-shadow-y': '0px', '--watch-shadow-opacity': '0', offset: 0, easing: 'cubic-bezier(.22,.75,.35,1)' } as Keyframe,
-        { '--watch-shadow-x': '-30px', '--watch-shadow-y': '30px', '--watch-shadow-opacity': '0.8', offset: jumpDuration / totalDuration } as Keyframe,
-        { '--watch-shadow-x': '-30px', '--watch-shadow-y': '30px', '--watch-shadow-opacity': '0.8', offset: (jumpDuration + apexHold) / totalDuration } as Keyframe,
+        { '--watch-shadow-x': '-30px', '--watch-shadow-y': '0px', '--watch-shadow-opacity': '0.8', offset: jumpDuration / totalDuration } as Keyframe,
+        { '--watch-shadow-x': '-30px', '--watch-shadow-y': '0px', '--watch-shadow-opacity': '0.8', offset: (jumpDuration + apexHold) / totalDuration } as Keyframe,
         { '--watch-shadow-x': '0px', '--watch-shadow-y': '0px', '--watch-shadow-opacity': '0', offset: 1 } as Keyframe,
       ], { duration: totalDuration, fill: 'forwards' });
     }

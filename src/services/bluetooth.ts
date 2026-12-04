@@ -263,7 +263,9 @@ export class BangleConnection {
       if (output.length > 4096) output = output.slice(-4096);
       waiters = waiters.filter(waiter => {
         if (/Uncaught|SyntaxError|ReferenceError|TypeError/.test(output)) { window.clearTimeout(waiter.timer); waiter.reject(new Error(output.slice(-500))); return false; }
-        if (waiter.token === '>' ? output.includes('>') : new RegExp(`(^|[\\r\\n>])\\s*${waiter.token}\\s*(?=\\r|\\n)`).test(output)) { window.clearTimeout(waiter.timer); waiter.resolve(); return false; }
+        if (waiter.token === '>' ? output.includes('>') : waiter.token.startsWith('BM_COMPARE_')
+          ? new RegExp(`(^|[\\r\\n>])\\s*${waiter.token}_(SAME|DIFF|MISSING|PRESENT)\\s*(?=\\r|\\n)`).test(output)
+          : new RegExp(`(^|[\\r\\n>])\\s*${waiter.token}\\s*(?=\\r|\\n)`).test(output)) { window.clearTimeout(waiter.timer); waiter.resolve(); return false; }
         return true;
       });
     };
@@ -291,7 +293,7 @@ export class BangleConnection {
 
     try {
       await tx.startNotifications();
-      onProgress('Restarting into the Espruino console…');
+      onProgress('Checking the watch for the current Cue app…');
       output = '';
       await Promise.all([waitFor('>'), write('\x03\x10reset();\n')]);
       const files = [
@@ -299,6 +301,32 @@ export class BangleConnection {
         { name: 'cue.icon.js', content: iconSource },
         { name: 'cue.info', content: JSON.stringify({ id: 'cue-memory', name: 'Cue', type: 'app', src: 'cue.app.js', icon: 'cue.img', version: '0.1.0', files: 'cue.app.js,cue.img,cue.info' }) },
       ];
+      let identical = true;
+      let appMissing = false;
+      const filesToCompare = files.filter(file => file.name !== 'cue.icon.js');
+      for (let fileIndex = 0; fileIndex < filesToCompare.length; fileIndex++) {
+        const file = filesToCompare[fileIndex];
+        const bytes = new TextEncoder().encode(file.content);
+        const expected = JSON.stringify(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+          .replace(/[\x80-\xff]/g, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`);
+        const token = `BM_COMPARE_${fileIndex}`;
+        output = '';
+        await Promise.all([waitFor(token), write(`\x10var s=require('Storage').read(${JSON.stringify(file.name)});print(${JSON.stringify(token)}+(s===undefined?'_MISSING':s===${expected}?'_SAME':'_DIFF'));s=undefined\n`)]);
+        identical = identical && output.includes(`${token}_SAME`);
+        if (file.name === 'cue.app.js') appMissing = output.includes(`${token}_MISSING`);
+      }
+      const imageToken = 'BM_COMPARE_IMAGE';
+      output = '';
+      await Promise.all([waitFor(imageToken), write(`\x10var i=E.toString(eval(${JSON.stringify(iconSource)})),s=require('Storage').read("cue.img");print(${JSON.stringify(imageToken)}+(s===i?'_SAME':'_DIFF'));i=s=undefined\n`)]);
+      identical = identical && output.includes(`${imageToken}_SAME`);
+      if (identical) {
+        onProgress('Cue is already installed and up to date; no files need changing.');
+        output = '';
+        await Promise.all([waitFor('BM_BLE_READY'), write('\x10load("cue.app.js")\n')]);
+        onProgress('App launched: BLE READY received.');
+        return;
+      }
+      onProgress(appMissing ? 'Cue is not installed. Installing it now…' : 'Cue is out of date. Updating it now…');
       for (const file of files) {
         onProgress(`Uploading ${file.name}…`);
         const bytes = new TextEncoder().encode(file.content);

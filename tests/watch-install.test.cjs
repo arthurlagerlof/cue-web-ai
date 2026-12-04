@@ -117,6 +117,19 @@ test('installer uploads and verifies the actual UTF-8 watch app using byte offse
   }
 });
 
+test('installer checks existing files and skips writes when Cue is already current', async () => {
+  const { connection, commands } = createInstaller();
+  const source = fs.readFileSync(path.join(__dirname, '..', 'watch', 'bangle-app.js'), 'utf8');
+  const statuses = [];
+  await connection.connect();
+  await connection.installWatchApp(source, iconSource, () => {});
+  const writesBefore = commands.filter(command => command.includes("require('Storage').write(")).length;
+  await connection.installWatchApp(source, iconSource, status => statuses.push(status));
+  const writesAfter = commands.filter(command => command.includes("require('Storage').write(")).length;
+  assert.equal(writesAfter, writesBefore);
+  assert.ok(statuses.includes('Cue is already installed and up to date; no files need changing.'));
+});
+
 test('installer reports corrupted storage and does not launch', async () => {
   const { connection, commands } = createInstaller({ corruptVerification: true });
   await connection.connect();
