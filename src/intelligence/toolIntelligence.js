@@ -1,7 +1,8 @@
-import { detectAmbiguity, discoverTools } from './retrieval/semanticTools.js';
+import { detectAmbiguity, discoverTools, discoverToolsLexically } from './retrieval/semanticTools.js';
 import { clarificationForResolution, resolveArguments } from './argumentResolution.js';
 import { normalizeArgumentsWithModel, shouldNormalizeArguments } from './argumentNormalization.js';
 import { assertExecutionPlan, MAX_PLAN_OPERATIONS, PLAN_SCHEMA, PLAN_VERSION, readJsonPointer } from './executionPlan.js';
+import { toolDefinitionFingerprint } from './toolRegistry.js';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from './embeddingModel.js';
 import { START_OVER_TOOL_ID } from './builtInTools.js';
 
@@ -25,6 +26,19 @@ export async function buildToolExampleIndex(tools, embed, { model = EMBEDDING_MO
     }
   }
   return index;
+}
+
+export function buildToolLexicalIndex(tools) {
+  return tools.flatMap(tool => [
+    { sourceType: 'description', text: tool.description, recordId: `${tool.id}:0` },
+    ...(tool.keywords ?? []).map((text, ordinal) => ({ sourceType: 'keyword', text, recordId: `${tool.id}:keyword:${ordinal}` })),
+    ...(tool.examples ?? []).map((example, ordinal) => ({
+      sourceType: 'example',
+      text: typeof example === 'string' ? example : example.text,
+      locale: typeof example === 'string' ? undefined : example.locale,
+      recordId: `${tool.id}:${ordinal + 1}`,
+    })),
+  ].map(entry => ({ namespace: 'tool', providerId: tool.providerId, toolId: tool.id, ...entry })));
 }
 
 export function splitActionClauses(request) {
@@ -65,8 +79,9 @@ export function requiresExternalPlanning(request) {
 }
 
 export class ToolIntelligence {
-  constructor({ registry, dispatcher, embed, examples, searchTools, searchProviderData, rerankTools, onRerankDecision, rerankMinimumScore = 0.20, rerankMargin = 0.10, prepareStartOver, normalizeArguments, argumentNormalizerEnabled = () => true, threshold = 0.55, plausibleThreshold, ambiguityMargin = 0.08, weights, scoring = 'weighted-max', topK = 5, maxOperations = 8, initialState }) {
+  constructor({ registry, dispatcher, embed, examples, lexicalExamples, searchTools, searchProviderData, rerankTools, onRerankDecision, rerankMinimumScore = 0.20, rerankMargin = 0.10, prepareStartOver, normalizeArguments, argumentNormalizerEnabled = () => true, threshold = 0.55, plausibleThreshold, ambiguityMargin = 0.08, weights, scoring = 'weighted-max', topK = 5, maxOperations = 8, initialState }) {
     this.registry = registry; this.dispatcher = dispatcher; this.embed = embed; this.examples = examples; this.searchTools = searchTools;
+    this.lexicalExamples = lexicalExamples ?? buildToolLexicalIndex(registry.list());
     this.searchProviderData = searchProviderData; this.rerankTools = rerankTools; this.onRerankDecision = onRerankDecision; this.rerankMinimumScore = rerankMinimumScore; this.rerankMargin = rerankMargin;
     this.prepareStartOver = prepareStartOver;
     this.normalizeArguments = normalizeArguments; this.argumentNormalizerEnabled = argumentNormalizerEnabled;
@@ -116,6 +131,7 @@ export class ToolIntelligence {
       operation = {
         id,
         toolId: tool.id,
+        toolFingerprint: toolDefinitionFingerprint(tool),
         purpose,
         arguments: {},
         dependsOn: previous ? [previous.id] : [],
@@ -197,16 +213,29 @@ export class ToolIntelligence {
     if (this.workflow && ['awaiting_tool_choice', 'awaiting_argument', 'awaiting_entity_choice', 'awaiting_confirmation'].includes(this.workflow.status)) {
       await this.prepareStartOver?.();
     }
-    const query = await this.embed(segment);
-    const vector = Array.isArray(query) ? query : query.vector;
-    const candidates = this.searchTools
-      ? await this.searchTools(vector, { threshold: this.plausibleThreshold, limit: this.topK, scoring: this.scoring, weights: this.weights })
-      : discoverTools(vector, this.examples, { threshold: this.plausibleThreshold, limit: this.topK, strategy: this.scoring, weights: this.weights });
+    let vector;
+    let embedError;
+    try {
+      const query = await this.embed(segment);
+      vector = Array.isArray(query) ? query : query.vector;
+    } catch (error) {
+      embedError = error;
+    }
+    const candidates = vector
+      ? this.searchTools
+        ? await this.searchTools(vector, { query: segment, threshold: this.plausibleThreshold, limit: this.topK, scoring: this.scoring, weights: this.weights })
+        : discoverTools(vector, this.examples, { threshold: this.plausibleThreshold, limit: this.topK, strategy: this.scoring, weights: this.weights })
+      : discoverToolsLexically(segment, this.lexicalExamples, {
+        threshold: this.plausibleThreshold,
+        limit: this.topK,
+        strategy: this.scoring,
+        weights: this.weights,
+      }).map(candidate => ({ ...candidate, retrievalError: embedError instanceof Error ? embedError.message : String(embedError) }));
     let ranked = candidates.map(item => ({ ...item, definition: this.registry.get(item.toolId) }))
       .filter(item => item.definition && item.definition.available !== false && this.registry.getProvider(item.definition.providerId)?.available !== false);
     if (!ranked.length) return { kind: 'no_tool' };
     if (this.searchProviderData) {
-      const evidence = await this.searchProviderData(vector, [...new Set(ranked.map(item => item.definition.providerId))]);
+      const evidence = await this.searchProviderData(vector, [...new Set(ranked.map(item => item.definition.providerId))], segment);
       ranked = ranked.map(item => ({
         ...item,
         providerEvidence: this.registry.getProvider(item.definition.providerId)?.contextSearch

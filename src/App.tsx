@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Bluetooth, Mic, RotateCcw, Settings } from 'lucide-react';
 import { RollingAudio } from './services/audio';
 import { CLOUD_MODEL, transcribeInCloud } from './services/cloudTranscription.js';
-import { assessGpu } from './services/deviceDefaults.js';
+import { assessGpu, getDeviceDefaults } from './services/deviceDefaults.js';
 import { watch } from './services/watch';
 import { ASR_MODELS, type ASRModelSize } from './services/asrModels';
-import { createDisplayDocument, parseDisplayDocument, validateDisplayDocument } from './display/document.js';
+import { transcribeWithFallback } from './services/transcription';
+import { createDisplayDocument, parseDisplayDocument, validateDisplayDocument, withExecutionMode } from './display/document.js';
 import { DisplayDocumentView } from './display/DisplayDocumentView';
 import { createDatabaseEnvironment } from './demo/databaseEnvironment.js';
 import { DEMO_SCENARIOS } from './demo/demoScenarios.js';
@@ -16,11 +17,11 @@ import { clarificationHasCompletedSideEffects, clarificationRestart } from './in
 import { navigateTo } from './navigation';
 import watchAppSource from '../watch/bangle-app.js?raw';
 import watchIconSource from '../watch/app-icon.js?raw';
-import type { StorageValue } from './storage/storage';
 import {
   beginRequestMeasurement,
   completeRequestMeasurement,
   flushTelemetryQueue,
+  getExecutionMode,
   markMultiStep,
   recordClarification,
   recordExternalCall,
@@ -28,8 +29,7 @@ import {
   recordLocalInference,
   recordLocalProcessing,
   recordToolExecution,
-  restoreRequestMeasurement,
-  serializeRequestMeasurement,
+
   type CompletionStatus,
   type RequestMeasurement,
 } from './statistics';
@@ -41,7 +41,7 @@ type ChatMessage = { id: string; role: 'user'; text: string } | { id: string; ro
 type ConversationHistoryMessage = { role: 'user' | 'assistant'; content: string };
 type WatchFoxState = 'normal' | 'thinking' | 'writing' | 'happy';
 type RerankDecision = { topScore: number; secondScore: number | null; margin: number | null; minimumScore: number; minimumMargin: number; scorePassed: boolean; marginPassed: boolean; decision: 'selected' | 'ambiguous' };
-type AiMode = 'web_ai' | 'automatic' | 'dots3_always';
+type AiMode = 'local_only' | 'automatic' | 'dots3_always';
 type PlanExecutionState = {
   plan: { conversationId: string; originalRequest: string; status: string; operations: Array<{ id: string; toolId: string; status: string }> };
   pendingConfirmation?: { operationId: string; toolId: string; arguments: Record<string, unknown> };
@@ -146,13 +146,14 @@ export default function App() {
   const [savedAiMode] = useState<AiMode | undefined>(() => {
     try {
       const savedMode = window.localStorage.getItem('cue.ai.mode');
-      if (savedMode === 'web_ai' || savedMode === 'automatic' || savedMode === 'dots3_always') return savedMode;
+      if (savedMode === 'web_ai') return 'local_only';
+      if (savedMode === 'local_only' || savedMode === 'automatic' || savedMode === 'dots3_always') return savedMode;
     } catch (error) {
       console.error('Could not read the saved AI mode:', error);
     }
     return undefined;
   });
-  const [aiMode, setAiMode] = useState<AiMode>(savedAiMode ?? 'dots3_always');
+  const [aiMode, setAiMode] = useState<AiMode>(savedAiMode ?? 'local_only');
   const aiModeRef = useRef(aiMode);
   const aiModeChosen = useRef(savedAiMode !== undefined);
   const asrModelChosen = useRef(false);
@@ -199,15 +200,14 @@ export default function App() {
     void assessGpu(gpu).then(result => {
       if (!active) return;
       log(result.reason);
+      const defaults = getDeviceDefaults(result.preferLocal);
       if (!aiModeChosen.current) {
-        const mode = result.preferLocal ? 'automatic' : 'dots3_always';
-        aiModeRef.current = mode;
-        setAiMode(mode);
+        aiModeRef.current = defaults.aiMode;
+        setAiMode(defaults.aiMode);
       }
       if (!asrModelChosen.current) {
-        const model = result.preferLocal ? 'tiny' : 'cloud';
-        asrModelRef.current = model;
-        setAsrModel(model);
+        asrModelRef.current = defaults.transcriptionModel;
+        setAsrModel(defaults.transcriptionModel);
       }
       checkingGpuRef.current = false;
       setCheckingGpu(false);
@@ -267,13 +267,6 @@ export default function App() {
       log(`Could not save local request statistics: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  async function retainRequestMeasurement(measurement: RequestMeasurement) {
-    try {
-      await (await openBrowserDatabase()).setPreference('activeRequestMeasurement', serializeRequestMeasurement(measurement));
-    } catch (error) {
-      log(`Could not save a pending request measurement: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
   const updatePendingConfirmation = (pending: any) => {
     pendingConfirmationRef.current = pending;
     setPendingConfirmation(pending);
@@ -296,18 +289,8 @@ export default function App() {
       .then(async database => {
         telemetryDatabase = database;
         retryTelemetry();
-        const [state, storedMeasurement] = await Promise.all([
-          database.getConversationState(),
-          database.getPreference<StorageValue>('activeRequestMeasurement'),
-        ]);
-        if (typeof state?.status === 'string'
-          && ['awaiting_confirmation', 'awaiting_tool_choice', 'awaiting_argument', 'awaiting_entity_choice'].includes(state.status)
-          && storedMeasurement) {
-          try { activeRequest.current = restoreRequestMeasurement(storedMeasurement); }
-          catch (error) { log(`Could not restore the pending request measurement: ${error instanceof Error ? error.message : String(error)}`); }
-        } else if (storedMeasurement) {
-          await database.setPreference('activeRequestMeasurement', null);
-        }
+        const state = await database.getConversationState();
+        await database.setPreference('activeRequestMeasurement', null);
         return state;
       })
       .then((state: any) => {
@@ -414,9 +397,9 @@ export default function App() {
             log(`Local model started (${stage}): ${reply.model ?? 'unknown model'}`);
           }
           if (reply.status !== 'complete' && reply.status !== 'error') {
-            setStatus(old => ({ ...old, [stage]: `${reply.status}${reply.model ? ` — ${reply.model}` : ''}` })); return;
+            setStatus(old => ({ ...old, [stage]: `${reply.status}${reply.model ? `: ${reply.model}` : ''}` })); return;
           }
-          setStatus(old => ({ ...old, [stage]: reply.status === 'error' ? `Error — ${reply.error}` : `Complete — ${reply.model ?? 'done'}` }));
+          setStatus(old => ({ ...old, [stage]: reply.status === 'error' ? `Error: ${reply.error}` : `Complete: ${reply.model ?? 'done'}` }));
           if (task) {
             if (reply.status === 'complete') readyModels.current.add(stage);
             else readyModels.current.delete(stage);
@@ -425,7 +408,7 @@ export default function App() {
             const model = reply.model ?? task.inferenceModel ?? 'unknown model';
             const duration = durationMs === undefined ? '' : ` in ${(durationMs / 1000).toFixed(1)}s`;
             log(reply.status === 'error'
-              ? `Local model failed (${stage}): ${model}${duration} — ${reply.error ?? 'Unknown error'}`
+              ? `Local model failed (${stage}): ${model}${duration}: ${reply.error ?? 'Unknown error'}`
               : `Local model completed (${stage}): ${model}${duration}`);
             pending.current.delete(reply.id);
             task.resolve(reply);
@@ -436,7 +419,7 @@ export default function App() {
           instance!.terminate();
           if (workers.get(stage) === instance) workers.delete(stage);
           readyModels.current.delete(stage);
-          setStatus(old => ({ ...old, [stage]: `Error — ${message}` }));
+          setStatus(old => ({ ...old, [stage]: `Error: ${message}` }));
           pending.current.forEach((task, pendingId) => {
             if (task.stage === stage) {
               if (task.inferenceStartedAt !== undefined) recordLocalInference(task.measurement, task.inferenceModel, performance.now() - task.inferenceStartedAt);
@@ -481,6 +464,9 @@ export default function App() {
       }
     })();
     const embed = async (text: string, options?: { purpose?: string }) => {
+      if (aiModeRef.current === 'local_only' && !readyModels.current.has('embed')) {
+        throw new Error('MiniLM is not already loaded; Local only mode will use lexical retrieval instead.');
+      }
       await modelWarmups.current.embed;
       const reply = await runModel('embed', { text }, options?.purpose !== 'index');
       if (reply.status === 'error') throw new Error(reply.error);
@@ -557,19 +543,25 @@ export default function App() {
   }
 
   async function showDocument(document: any, lightweightLoading = false, watchText?: string) {
-    const validation = validateDisplayDocument(document, { registry: environment.current?.registry });
+    const measurement = activeRequest.current;
+    const executionMode = measurement?.requestText !== null && measurement
+      && !['loading', 'confirmation_required', 'clarification_required'].includes(document.state)
+      ? getExecutionMode(measurement)
+      : undefined;
+    const display = executionMode ? withExecutionMode(document, executionMode) : document;
+    const validation = validateDisplayDocument(display, { registry: environment.current?.registry });
     if (!validation.valid) throw new TypeError(`Invalid display document: ${validation.errors.join('; ')}`);
-    displayDocumentRef.current = document;
-    setDisplayDocument(document);
-    if (document.state !== 'loading') {
-      chatMessagesRef.current = [...chatMessagesRef.current, { id: crypto.randomUUID(), role: 'assistant', document }];
+    displayDocumentRef.current = display;
+    setDisplayDocument(display);
+    if (display.state !== 'loading') {
+      chatMessagesRef.current = [...chatMessagesRef.current, { id: crypto.randomUUID(), role: 'assistant', document: display }];
       setChatMessages(chatMessagesRef.current);
     }
     if (watch.connected) {
-      watchConfirmationRef.current = document.state === 'confirmation_required';
-      if (lightweightLoading && document.state === 'loading') await watch.sendThinking();
+      watchConfirmationRef.current = display.state === 'confirmation_required';
+      if (lightweightLoading && display.state === 'loading') await watch.sendThinking();
       else if (watchText !== undefined) await watch.sendDisplayText(watchText);
-      else await watch.sendDisplayDocument(document);
+      else await watch.sendDisplayDocument(display);
     }
   }
 
@@ -769,6 +761,9 @@ export default function App() {
         throw error;
       }
     }
+    const measurement = existingMeasurement ?? beginRequestMeasurement(aiModeRef.current);
+    if (measurement.requestText === null) measurement.requestText = clean;
+    activeRequest.current = measurement;
     await recordUsage('requests');
     if (aiModeRef.current === 'dots3_always') await recordUsage('dots3Requests');
     const pendingAction = pendingConfirmationRef.current;
@@ -794,11 +789,9 @@ export default function App() {
         message,
         elements: [{ type: 'text', text: message, role: 'body' }],
       }));
+      await persistRequestMeasurement(measurement, 'awaiting_confirmation');
       return;
     }
-    const measurement = existingMeasurement ?? activeRequest.current ?? beginRequestMeasurement(aiModeRef.current);
-    if (measurement.requestText === null) measurement.requestText = clean;
-    activeRequest.current = measurement;
     let requestFailed = false;
     setStatus(old => ({ ...old, embed: 'Not started', rerank: 'Not started' }));
     setBusy(true);
@@ -811,8 +804,10 @@ export default function App() {
       const runtime = await getEnvironment(continuePendingLocally, coldAutomatic);
       const requestNow = clockForRuntime(runtime);
       const context = { now: requestNow, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: navigator.language, weekStartsOn: 1 };
-      if (aiModeRef.current === 'web_ai' && savedState?.pendingReasoning) {
-        const message = 'This request is awaiting hosted reasoning. Switch to Automatic or External only to continue, or cancel the pending request.';
+      if (aiModeRef.current === 'local_only' && savedState?.pendingReasoning) {
+        const message = aiModeRef.current === 'local_only'
+          ? 'This request is awaiting hosted reasoning and cannot continue in Local only mode. Cancel it and submit a new local request.'
+          : 'This request is awaiting hosted reasoning. Switch to Automatic or External only to continue, or cancel the pending request.';
         setPendingClarification(true);
         await showDocument(createDisplayDocument({
           id: 'cue-hosted-workflow-paused',
@@ -857,8 +852,8 @@ export default function App() {
         }));
         return;
       }
-      if (!continuePendingLocally && aiModeRef.current !== 'web_ai'
-        && (aiModeRef.current === 'dots3_always' || savedState?.pendingReasoning
+      if (!continuePendingLocally && (aiModeRef.current === 'dots3_always'
+        || (aiModeRef.current === 'automatic' && savedState?.pendingReasoning)
           || (savedState?.executionState && ['awaiting_confirmation', 'executing'].includes(savedState.status)))) {
         await processDots3Request(clean, runtime, context, undefined, false, conversationHistory);
         return;
@@ -909,7 +904,7 @@ export default function App() {
       if (outcome.kind !== 'confirmation_required') updatePendingConfirmation(undefined);
       setPendingClarification(outcome.kind === 'clarification' || ['awaiting_tool_choice', 'awaiting_argument', 'awaiting_entity_choice'].includes(outcome.state?.status));
       if (outcome.retrieval) {
-        log(`Retrieval ${outcome.retrieval.toolId}: ${outcome.retrieval.score.toFixed(3)} (description ${outcome.retrieval.bestDescriptionSimilarity?.toFixed(3) ?? '—'}, keyword ${outcome.retrieval.bestKeywordSimilarity?.toFixed(3) ?? '—'}, example ${outcome.retrieval.bestExampleSimilarity?.toFixed(3) ?? '—'}, margin ${outcome.retrieval.margin?.toFixed(3) ?? '—'})`);
+        log(`Retrieval ${outcome.retrieval.toolId}: ${outcome.retrieval.score.toFixed(3)} (description ${outcome.retrieval.bestDescriptionSimilarity?.toFixed(3) ?? 'n/a'}, keyword ${outcome.retrieval.bestKeywordSimilarity?.toFixed(3) ?? 'n/a'}, example ${outcome.retrieval.bestExampleSimilarity?.toFixed(3) ?? 'n/a'}, margin ${outcome.retrieval.margin?.toFixed(3) ?? 'n/a'})`);
         if (outcome.retrieval.providerEvidence) {
           log(`Provider data ${outcome.retrieval.providerEvidence.hits.length ? `matched ${outcome.retrieval.providerEvidence.hits.length} record(s)` : 'had no matching records'}; indexed ${outcome.retrieval.providerEvidence.indexedAt ?? 'not available'}`);
         }
@@ -973,8 +968,7 @@ export default function App() {
         : state === 'clarification_required' ? 'clarification'
           : state === 'confirmation_required' ? 'awaiting_confirmation'
             : 'completed';
-      if (!requestFailed && ['awaiting_confirmation', 'clarification'].includes(completionStatus)) await retainRequestMeasurement(measurement);
-      else await persistRequestMeasurement(measurement, completionStatus);
+      await persistRequestMeasurement(measurement, completionStatus);
     }
   }
 
@@ -992,6 +986,9 @@ export default function App() {
       return;
     }
     if (!confirmedOnWatch) appendUserMessage('Confirm');
+    const measurement = activeRequest.current ?? beginRequestMeasurement(aiModeRef.current);
+    if (measurement.requestText === null) measurement.requestText = 'Confirm';
+    activeRequest.current = measurement;
     setBusy(true);
     if (watch.connected) {
       try {
@@ -1012,7 +1009,6 @@ export default function App() {
         if (outcome.kind === 'confirmation_required') {
           updatePendingConfirmation({ call: outcome.pendingCall, fromWorkflow: true });
           watchConfirmationRef.current = true;
-          if (activeRequest.current) await retainRequestMeasurement(activeRequest.current);
           if (watch.connected) {
             await watch.sendDisplayDocument(createDisplayDocument({
               id: 'cue-confirm-next-action',
@@ -1023,6 +1019,7 @@ export default function App() {
               elements: [{ type: 'text', text: 'Review the next step, then choose Confirm or Cancel.', role: 'body' }],
             }));
           }
+          if (activeRequest.current) await persistRequestMeasurement(activeRequest.current, 'awaiting_confirmation');
           return;
         }
         if (outcome.kind !== 'document') throw new Error(outcome.text ?? outcome.question ?? 'The confirmed workflow did not complete.');
@@ -1047,7 +1044,6 @@ export default function App() {
         if (outcome.state === 'confirmation_required') {
           updatePendingConfirmation({ plan: outcome.plan, executionState: outcome.executionState, externalPlan: true });
           watchConfirmationRef.current = true;
-          if (activeRequest.current) await retainRequestMeasurement(activeRequest.current);
           await showDocument(createDisplayDocument({
             id: 'cue-confirm-next-plan-operation',
             title: 'Confirmation required',
@@ -1056,6 +1052,7 @@ export default function App() {
             message: `Confirm ${runtime.registry.get(outcome.pendingConfirmation.toolId)?.name ?? outcome.pendingConfirmation.toolId}?`,
             elements: [{ type: 'text', text: JSON.stringify(outcome.pendingConfirmation.arguments), role: 'body' }],
           }));
+          if (activeRequest.current) await persistRequestMeasurement(activeRequest.current, 'awaiting_confirmation');
           return;
         }
         document = outcome.document ?? createDisplayDocument({
@@ -1203,6 +1200,29 @@ export default function App() {
     }
   }
 
+  async function importLocalBackup(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) {
+      log('Backup restore failed: the selected file exceeds the 20 MB limit.');
+      return;
+    }
+    if (!window.confirm('Restore records, assets, model caches, counters, and request statistics from this backup? Current tool settings and privacy consent are preserved; pending workflows and queued telemetry are cleared.')) return;
+    setBusy(true);
+    try {
+      const backup = JSON.parse(await file.text());
+      await (await openBrowserDatabase()).importBackup(backup);
+      log('Local backup restored. Reloading Cue…');
+      window.location.reload();
+    } catch (error) {
+      log(`Local backup restore failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function dispatchDocumentAction(action: any) {
     try {
       if (action?.kind === 'interaction_option') {
@@ -1313,26 +1333,26 @@ export default function App() {
           return { id: 0, stage: 'transcribe', status: 'complete', model: `Cloudflare ${CLOUD_MODEL}`, result };
         } catch (cloudError) {
           const message = cloudError instanceof Error ? cloudError.message : String(cloudError);
-          setStatus(old => ({ ...old, transcribe: `Error — ${message}` }));
+          setStatus(old => ({ ...old, transcribe: `Error: ${message}` }));
           throw cloudError;
         }
       };
-      let asr: WorkerReply;
       const selectedModel = asrModelRef.current;
-      if (selectedModel === 'cloud') {
-        asr = await runCloud();
-      } else {
-        try {
-          asr = await runModel('transcribe', { ...snapshot, audio: snapshot.audio.slice(), asrModel: selectedModel });
-          if (asr.status === 'error') throw new Error(asr.error);
-        } catch (error) {
+      const asr = await transcribeWithFallback(
+        selectedModel,
+        async model => {
+          const localReply = await runModel('transcribe', { ...snapshot, audio: snapshot.audio.slice(), asrModel: model });
+          if (localReply.status === 'error') throw new Error(localReply.error);
+          return localReply;
+        },
+        runCloud,
+        error => {
           if (controller.signal.aborted) throw new Error('Stopped by user.');
           log(`Local transcription unavailable: ${error instanceof Error ? error.message : String(error)}.`);
-          asr = await runCloud();
-        }
-      }
+        },
+      );
       const text = String(asr.result ?? '').trim();
-      setStatus(old => ({ ...old, transcribe: `Complete — ${asr.model}` }));
+      setStatus(old => ({ ...old, transcribe: `Complete: ${asr.model}` }));
       if (!text) throw new Error('No speech was detected.');
       await processTranscript(text, false, measurement);
       setTranscriptInput('');
@@ -1342,8 +1362,7 @@ export default function App() {
         const completionStatus: CompletionStatus = state === 'error' ? 'failed'
           : state === 'clarification_required' ? 'clarification'
             : state === 'confirmation_required' ? 'awaiting_confirmation' : 'completed';
-        if (completionStatus === 'awaiting_confirmation' || completionStatus === 'clarification') await retainRequestMeasurement(measurement);
-        else await persistRequestMeasurement(measurement, completionStatus);
+        await persistRequestMeasurement(measurement, completionStatus);
       }
       await watch.send('STATUS:DONE'); log('Transcript processing complete');
     } catch (error) {
@@ -1565,7 +1584,7 @@ export default function App() {
         <span className="app-recording-dot" aria-hidden="true" />
         <span>{recording ? 'Recording' : 'Microphone off'}</span>
       </div>
-      <p className="app-buffer-status">Rolling buffer: {buffer.toFixed(1)} / 10.0 seconds · {audio.sampleRate || '—'} Hz</p>
+      <p className="app-buffer-status">Rolling buffer: {buffer.toFixed(1)} / 10.0 seconds · {audio.sampleRate || 'N/A'} Hz</p>
       {checkingGpu && <p role="status">Checking GPU performance to choose defaults…</p>}
       {status.transcribe !== 'Not started' && <p className="app-modal-status" role="status">{status.transcribe}</p>}
       <div className="app-hold-capture">
@@ -1625,21 +1644,22 @@ export default function App() {
         {checkingGpu && <p role="status">Checking GPU performance to choose defaults…</p>}
         <label>AI mode<select value={aiMode} disabled={busy} onChange={event => {
           const value = event.target.value;
-          if (value === 'web_ai' || value === 'automatic' || value === 'dots3_always') setAiPreference(value);
+          if (value === 'local_only' || value === 'automatic' || value === 'dots3_always') setAiPreference(value);
         }}>
-          <option value="web_ai">Web AI</option>
+          <option value="local_only">Local only (Web AI)</option>
           <option value="automatic">Automatic</option>
           <option value="dots3_always">External only</option>
         </select></label>
-        <p className="app-modal-note">Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. External requests can include recent chat history to resolve follow-ups. External only sends the request, recent chat history, and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
+        <p className="app-modal-note">Local only (Web AI) keeps AI discovery, reasoning, and trusted tool execution in the browser; if MiniLM is unavailable, tool discovery falls back to browser-local lexical matching. Whisper transcription is a separate choice and may use Cloudflare even in Local only mode. Automatic keeps straightforward requests local when its models are ready, and uses OpenRouter while they load or for complex or uncertain requests. External requests can include recent chat history to resolve follow-ups. External only sends the request, recent chat history, and registered tool catalog through the configured backend. Avoid sensitive text in external modes.</p>
         <label>Whisper model<select value={asrModel} disabled={busy} onChange={event => {
           const value = event.target.value;
           if (value === 'cloud' || value === 'tiny' || value === 'base' || value === 'small') { asrModelChosen.current = true; setAsrModel(value); asrModelRef.current = value; }
-        }}>{Object.entries(ASR_MODELS).map(([size, model]) => <option key={size} value={size}>{model.label}</option>)}<option value="cloud">Cloud only — Cloudflare Whisper</option></select></label>
+        }}>{Object.entries(ASR_MODELS).map(([size, model]) => <option key={size} value={size}>{model.label}</option>)}<option value="cloud">Cloud only: Cloudflare Whisper</option></select></label>
         <p className="app-modal-note">Local Whisper sends the recording to Cloudflare if it cannot run. Cloud only always sends the recording to Cloudflare.</p>
         <p className="app-modal-note">Tool availability and demo data are stored locally in this browser.</p>
         <div className="app-modal-actions app-utility-actions">
           <button disabled={busy} onClick={() => void exportLocalBackup()}>Export local backup</button>
+          <label>Restore local backup<input type="file" accept=".json,application/json" disabled={busy} onChange={event => void importLocalBackup(event)} /></label>
         </div>
     </dialog>
   </main>;

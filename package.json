@@ -4,9 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/generate-agent-site-files.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/generate-agent-site-files.mjs",
     "build": "tsc -b && vite build",
     "build:seed-embeddings": "node scripts/build-seed-embeddings.mjs",
+    "pretest": "node scripts/generate-agent-site-files.mjs",
     "test": "node --test tests/*.test.cjs",
     "preview": "vite preview"
   },

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { UserDatabase } = require('../src/storage/userDatabase.ts');
-const { createMemoryStorage } = require('../src/storage/storage.ts');
+const { copyIndexedDbToOpfs, createMemoryStorage } = require('../src/storage/storage.ts');
 const { createHash } = require('node:crypto');
 
 test('browser database seeds locally, preserves mutations across reopen, and resets to synthetic fixtures', async () => {
@@ -10,7 +10,7 @@ test('browser database seeds locally, preserves mutations across reopen, and res
   const database = await new UserDatabase(storage, false).initialize();
   const initial = await database.getRegistryData();
   assert.equal(initial.providers.length, 6);
-  assert.equal(initial.tools.length, 18);
+  assert.equal(initial.tools.length, 19);
   const { EMBEDDING_MODEL } = await import('../src/intelligence/embeddingModel.js');
   const embeddingSeed = require('../data/seed/tool-embeddings.json');
   const cached = await database.getCachedEmbedding(embeddingSeed.entries[0].text, EMBEDDING_MODEL);
@@ -179,6 +179,39 @@ test('database version errors surface and local backup excludes unrelated secret
   assert.ok(backup.data.records.some(entry => entry.value.recordId === 'private-local-record'));
   assert.equal(Object.hasOwn(backup.data, 'secrets'), false);
   assert.equal(JSON.stringify(backup).includes('not-exported'), false);
+});
+
+test('backup restore replaces user data without restoring tools, privacy consent, or pending state', async () => {
+  const database = await new UserDatabase(createMemoryStorage(), false).initialize();
+  await database.putRecord('knowledge', 'documents', { id: 'restore-test', title: 'From backup' });
+  const backup = await database.exportBackup();
+  const createCard = (await database.getRegistryData()).tools.find(tool => tool.id === 'anki.create_card');
+  backup.data.tools = backup.data.tools.map(entry => entry.key === 'anki.create_card'
+    ? { ...entry, value: { ...entry.value, confirmation: 'none' } }
+    : entry);
+
+  await database.putRecord('knowledge', 'documents', { id: 'restore-test', title: 'Newer local edit' });
+  await database.setPreference('sharePublicTelemetryWithRequestText', true);
+  await database.saveConversationState({ conversationId: 'pending', status: 'awaiting_confirmation' });
+  await database.storage.put('telemetryQueue', 'queued', { requestId: 'queued' });
+  await database.importBackup(backup);
+
+  assert.equal((await database.getRecord('knowledge', 'documents', 'restore-test')).title, 'From backup');
+  assert.equal((await database.getRegistryData()).tools.find(tool => tool.id === 'anki.create_card').confirmation, createCard.confirmation);
+  assert.equal(await database.getPreference('sharePublicTelemetryWithRequestText'), true);
+  assert.equal(await database.getConversationState(), undefined);
+  assert.deepEqual(await database.getPendingTelemetry(), []);
+});
+
+test('OPFS migration retry replaces partial values with the authoritative IndexedDB stores', async () => {
+  const indexedDb = createMemoryStorage();
+  const opfs = createMemoryStorage();
+  await indexedDb.put('records', 'record-1', { value: 'latest from IndexedDB' });
+  await opfs.put('records', 'record-1', { value: 'stale partial import' });
+  await opfs.put('records', 'orphan', { value: 'not present in IndexedDB' });
+  await copyIndexedDbToOpfs(indexedDb, opfs);
+  assert.deepEqual(await opfs.get('records', 'record-1'), { value: 'latest from IndexedDB' });
+  assert.equal(await opfs.get('records', 'orphan'), undefined);
 });
 
 test('database v1 migration preserves user records and initializes new counters', async () => {

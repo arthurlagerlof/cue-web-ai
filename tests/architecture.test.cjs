@@ -17,6 +17,17 @@ const modules = Promise.all([
 const fixturePath = path.join(__dirname, '..', 'src', 'display', 'fixtures', 'display-documents.json');
 const fixtures = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
 const manifests = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'seed', 'tool-manifests.json'), 'utf8'));
+const providerManifests = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'seed', 'provider-manifests.json'), 'utf8'));
+
+function availableProvider(id, contextSearch) {
+  const provider = providerManifests.find(item => item.id === id);
+  return {
+    ...provider,
+    status: 'available',
+    initialized: true,
+    manifest: { permissions: [], contextSearch: contextSearch ?? provider.contextSearch },
+  };
+}
 
 function sampleDocument(providerId, title, message, state = 'ready', assets = []) {
   return { schema: 'cue.display', version: 1, id: `${providerId}-${state}`, title, source: { app: providerId, name: providerId }, state, pages: [{ id: `${providerId}-page`, elements: [{ type: 'text', text: message, role: 'body' }] }], actions: [], assets };
@@ -87,12 +98,23 @@ test('Cue documentation search returns matching bundled app docs with source met
 
 function localTestDatabase(registryData) {
   const embeddings = new Map();
-  const { EMBEDDING_CACHE_VERSION } = require('../src/intelligence/embeddingModel.js');
+  const embeddingCacheVersion = import('../src/intelligence/embeddingModel.js').then(module => module.EMBEDDING_CACHE_VERSION);
+  registryData.tools = registryData.tools.map(tool => ({
+    ...tool,
+    available: tool.available ?? true,
+    executionAdapter: tool.executionAdapter ?? registryData.providers.find(provider => provider.id === tool.providerId)?.adapter,
+  }));
   return {
     async getRegistryData() { return registryData; },
-    async getCachedEmbedding(text, model) { return embeddings.get(`${model}\0${text}`); },
+    async getProviderDefinition(providerId) { return registryData.providers.find(provider => provider.id === providerId); },
+    async getToolDefinition(toolId) { return registryData.tools.find(tool => tool.id === toolId); },
+    async getCachedEmbedding(text, model) {
+      const cached = embeddings.get(`${model}\0${text}`);
+      if (!cached || cached.version === await embeddingCacheVersion) return cached;
+      return undefined;
+    },
     async cacheEmbedding(text, model, dimensions, vector) {
-      embeddings.set(`${model}\0${text}`, { model, version: EMBEDDING_CACHE_VERSION, dimensions, vector });
+      embeddings.set(`${model}\0${text}`, { model, version: await embeddingCacheVersion, dimensions, vector });
     },
     async getRecords(providerId, recordType) { return registryData.data?.[providerId]?.[recordType] ?? []; },
     async getRecord(providerId, recordType, recordId) {
@@ -160,6 +182,35 @@ test('display message is not repeated when a text element already shows it', asy
   assert.equal(display.hasMessageElement(distinct), false);
 });
 
+test('completed display documents show the actual execution mode', async () => {
+  const [display] = await modules;
+  const document = display.createDisplayDocument({
+    id: 'execution-mode-result',
+    title: 'Result',
+    source: { app: 'cue', name: 'Cue' },
+    elements: [{ type: 'text', text: 'Result details', role: 'body' }],
+  });
+  const annotated = display.withExecutionMode(document, 'hybrid');
+  assert.equal(annotated.metadata.executionMode, 'hybrid');
+  assert.equal(annotated.pages[0].elements.at(-1).text, 'Execution mode: Hybrid: local and external AI');
+  assert.deepEqual(display.validateDisplayDocument(annotated), { valid: true, errors: [] });
+  assert.equal(document.pages[0].elements.length, 1, 'annotating does not mutate the original result');
+});
+
+test('synthetic provider display text replaces em dashes with colons', async () => {
+  const providerUi = await import('../src/providers/common.js');
+  const document = providerUi.document(
+    'calendar',
+    'Calendar — mock',
+    'Project review — design',
+    [providerUi.card('Project review — design', 'Schedule — confirmed', 'Room — B')],
+    { message: 'Event — ready', actions: [{ id: 'open', toolId: 'calendar.get_event', arguments: { eventId: 'event-1' }, label: 'Open — event' }] },
+  );
+  assert.doesNotMatch(JSON.stringify(document), /—/);
+  assert.equal(document.title, 'Project review: design');
+  assert.equal(document.pages[0].elements[0].children[1].text, 'Schedule: confirmed');
+});
+
 test('display validator checks nested components, assets, action IDs, and registry arguments', async () => {
   const [display, registryModule, , mock] = await modules;
   const runtime = await mock.createMockEnvironment({ manifests, providers: testProviders(), embed: async text => fakeEmbed(text) });
@@ -214,7 +265,7 @@ test('retrieval aggregation is source-aware, configurable, and unaffected by wea
 test('provider-data indexes are provider-owned, namespaced, and do not mix sessions or tool examples', async () => {
   const [, , , , , , providerData] = await modules;
   const index = await providerData.buildProviderDataIndex({
-    providers: [{ id: 'calendar', status: 'available', manifest: { contextSearch: { recordTypes: ['events'], fields: ['title'] } } }],
+    providers: [availableProvider('calendar', { recordTypes: ['events'], fields: ['title'] })],
     data: { calendar: { events: [{ id: 'event-1', title: 'Project review' }], toolExamples: [{ id: 'example-1', text: 'search calendar' }] } },
     embed: async text => ({ vector: text === 'Project review' ? [1, 0] : [0, 1], dimensions: 2 }),
     dimensions: 2,
@@ -229,7 +280,7 @@ test('provider-data indexes are provider-owned, namespaced, and do not mix sessi
 test('database environment caches browser embeddings and searches local provider data', async () => {
   const tool = manifests.find(item => item.id === 'anki.create_card');
   const registryData = {
-    providers: [{ id: 'anki', status: 'available', manifest: { permissions: [], contextSearch: { recordTypes: ['cards'], fields: ['front', 'back', 'tags'] } } }],
+    providers: [availableProvider('anki', { recordTypes: ['cards'], fields: ['front', 'back', 'tags'] })],
     tools: [tool],
     data: { anki: { cards: [{ id: 'card-1', front: 'What is photosynthesis?', back: 'Plants convert light into chemical energy.', tags: ['biology'] }] } },
     toolRetrievalConfig: { minimumScore: 0.2, plausibleScore: 0.1 },
@@ -253,7 +304,7 @@ test('database environment caches browser embeddings and searches local provider
 test('hosted planning can defer retrieval indexing until a local mode needs it', async () => {
   const tool = manifests.find(item => item.id === 'anki.create_card');
   const registryData = {
-    providers: [{ id: 'anki', status: 'available', manifest: { permissions: [], contextSearch: { recordTypes: ['cards'], fields: ['front'] } } }],
+    providers: [availableProvider('anki', { recordTypes: ['cards'], fields: ['front'] })],
     tools: [tool],
     data: { anki: { cards: [{ id: 'card-1', front: 'Photosynthesis' }] } },
   };
@@ -394,7 +445,7 @@ test('configured cross-encoder thresholds select the decisive calendar result wi
   const decisions = [];
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'seed', 'tool-retrieval-config.json'), 'utf8'));
   const registryData = {
-    providers: [{ id: 'calendar', status: 'available', manifest: { permissions: [], contextSearch: { recordTypes: ['events'], fields: ['title', 'start'] } } }],
+    providers: [availableProvider('calendar', { recordTypes: ['events'], fields: ['title', 'start'] })],
     tools: ids.map(id => manifests.find(tool => tool.id === id)),
     data: { calendar: { events: [] } },
     toolRetrievalConfig: config,
@@ -501,23 +552,31 @@ async function crossEncoderWorker({ gpu = true, loadError, inferenceError } = {}
   return { send, messages, loads, runs, disposals };
 }
 
-test('embedding worker loads the quantized model', async () => {
+async function embeddingWorker({ gpu = true, loadError = {}, inferenceError = {} } = {}) {
   const vm = require('node:vm');
   const ts = require('typescript');
   const { crossEncoderScoreFromLogit } = await import('../src/intelligence/retrieval/crossEncoderScore.js');
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'model.worker.ts'), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const messages = [];
-  let dtype;
-  let revision;
+  const messages = [], loads = [], runs = [], disposals = [];
   const self = {};
   const pipeline = async (_task, _modelId, options) => {
-    dtype = options.dtype;
-    revision = options.revision;
-    return async () => ({ data: Float32Array.of(0.25), dims: [1, 1] });
+    loads.push({ device: options.device, dtype: options.dtype, revision: options.revision });
+    if (loadError[options.device]) throw new Error(loadError[options.device]);
+    const instance = async () => {
+      runs.push(options.device);
+      if (inferenceError[options.device] && runs.filter(device => device === options.device).length === 1) {
+        throw new Error(inferenceError[options.device]);
+      }
+      return { data: Float32Array.of(0.25), dims: [1, 1] };
+    };
+    instance.dispose = async () => { disposals.push(options.device); };
+    return instance;
   };
   const context = {
     exports: {}, self, Error,
+    Float32Array,
+    navigator: gpu ? { gpu: { requestAdapter: async () => ({}) } } : {},
     postMessage: message => messages.push(message),
     require: name => {
       if (name === '@huggingface/transformers') return { pipeline, env: {} };
@@ -528,10 +587,33 @@ test('embedding worker loads the quantized model', async () => {
     },
   };
   vm.runInNewContext(compiled, context);
-  await self.onmessage({ data: { id: 1, stage: 'embed', text: 'query' } });
-  assert.equal(dtype, 'q8');
-  assert.equal(revision, 'pinned-revision');
-  assert.deepEqual(Array.from(messages.find(message => message.status === 'complete').result.vector), [0.25]);
+  const send = async (id = 1) => self.onmessage({ data: { id, stage: 'embed', text: 'query' } });
+  return { send, messages, loads, runs, disposals };
+}
+
+test('embedding worker loads and reuses the quantized model', async () => {
+  const worker = await embeddingWorker();
+  await worker.send();
+  await worker.send(2);
+  assert.deepEqual(worker.loads, [{ device: 'webgpu', dtype: 'q8', revision: 'pinned-revision' }]);
+  assert.deepEqual(worker.runs, ['webgpu', 'webgpu']);
+  assert.deepEqual(Array.from(worker.messages.find(message => message.status === 'complete').result.vector), [0.25]);
+});
+
+test('MiniLM embeddings fall back to WASM when WebGPU is unavailable or fails', async () => {
+  for (const [options, expectedLoads] of [
+    [{ gpu: false }, ['wasm']],
+    [{ loadError: { webgpu: 'GPU initialization failed' } }, ['webgpu', 'wasm']],
+    [{ inferenceError: { webgpu: 'GPU device lost' } }, ['webgpu', 'wasm']],
+  ]) {
+    const worker = await embeddingWorker(options);
+    await worker.send();
+    await worker.send(2);
+    assert.deepEqual(worker.loads.map(load => load.device), expectedLoads);
+    assert.equal(worker.messages.filter(message => message.status === 'complete').length, 2);
+    assert.deepEqual(worker.runs.slice(-2), ['wasm', 'wasm']);
+    if (options.inferenceError) assert.deepEqual(worker.disposals, ['webgpu']);
+  }
 });
 
 async function whisperWorker({ gpu = true, loadError = {}, inferenceError = {} } = {}) {
@@ -720,7 +802,7 @@ test('clarification correction parsing leaves restart intent available to regist
 test('a pending tool choice can select and dispatch the registered start-over tool semantically', async () => {
   const tool = manifests.find(item => item.id === 'anki.create_card');
   const registryData = {
-    providers: [{ id: 'anki', status: 'available', manifest: { permissions: [] } }],
+    providers: [availableProvider('anki')],
     tools: [tool],
     data: { anki: { cards: [] } },
     toolRetrievalConfig: { minimumScore: 0.2, plausibleScore: 0.1 },

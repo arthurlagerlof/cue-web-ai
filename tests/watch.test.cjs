@@ -114,7 +114,7 @@ function sendDocument(watch, document, id = 42) {
 
 test('ready screen shows only the tap instruction', () => {
   const watch = loadWatch();
-  assert.ok(watch.drawings.includes('Cue.'));
+  assert.ok(watch.drawings.includes('Cue'));
   assert.ok(!watch.drawings.includes('cue_logo.png'));
   assert.ok(watch.drawings.includes('Tap for last 10 seconds'));
   assert.ok(!watch.drawings.includes('Hold for a longer'));

@@ -1,5 +1,5 @@
 import { assertDisplayDocument } from '../display/document.js';
-import { validateArguments } from './toolRegistry.js';
+import { toolDefinitionFingerprint, validateArguments } from './toolRegistry.js';
 import { assertExecutionPlan, MAX_PLAN_OPERATIONS, readJsonPointer, resolveForEachArguments, resolveOperationArguments } from './executionPlan.js';
 
 export class ToolDispatcher {
@@ -10,6 +10,7 @@ export class ToolDispatcher {
   validateCall(call) {
     const tool = this.registry.get(call?.toolId);
     if (!tool) throw new Error(`Unknown tool id: ${call?.toolId}`);
+    if (tool.available === false) throw new Error(`Tool unavailable: ${tool.id}`);
     const provider = this.registry.getProvider(tool.providerId);
     if (!provider || provider.available === false || provider.canExecute === false || typeof provider.execute !== 'function') throw new Error(`Provider unavailable: ${tool.providerId}`);
     if ((tool.requiredPermissions ?? []).some(permission => !provider.permissions?.includes(permission))) throw new Error(`Provider lacks execution permission for ${tool.id}`);
@@ -31,10 +32,24 @@ export class ToolDispatcher {
       if (!plan || plan.id !== executionState.plan?.id) throw new TypeError('The resumed plan does not match the stored execution state');
       plan = executionState.plan;
     }
+    const resuming = Boolean(executionState);
     assertExecutionPlan(plan, this.registry, {
       maxOperations: this.maxOperations,
       validateStaticArguments: true,
+      requireToolFingerprints: resuming,
     });
+    if (!resuming) {
+      for (const operation of plan.operations) {
+        if (operation.toolFingerprint === undefined) {
+          operation.toolFingerprint = toolDefinitionFingerprint(this.registry.get(operation.toolId));
+        }
+      }
+      assertExecutionPlan(plan, this.registry, {
+        maxOperations: this.maxOperations,
+        validateStaticArguments: true,
+        requireToolFingerprints: true,
+      });
+    }
     if (plan.status === 'cancelled') {
       return { state: 'cancelled', plan, executionState, results: executionState?.results ?? {} };
     }
@@ -75,6 +90,15 @@ export class ToolDispatcher {
       const operation = byId.get(pending.operationId);
       if (!operation) await failPlan(undefined, new TypeError('The pending confirmation does not belong to this plan'));
       const tool = this.registry.get(operation.toolId);
+      try {
+        assertExecutionPlan(state.plan, this.registry, {
+          maxOperations: this.maxOperations,
+          validateStaticArguments: true,
+          requireToolFingerprints: true,
+        });
+      } catch (error) {
+        await failPlan(operation, error);
+      }
       let args;
       try {
         args = resolveOperationArguments(operation, results, tool);
@@ -165,6 +189,7 @@ export class ToolDispatcher {
             return {
               id: `fan_${operationIndex + 1}_${index + 1}`,
               toolId: operation.toolId,
+              toolFingerprint: toolDefinitionFingerprint(tool),
               purpose: operation.purpose,
               arguments: args,
               dependsOn: [...(operation.dependsOn ?? [])],

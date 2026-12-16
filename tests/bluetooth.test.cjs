@@ -44,7 +44,7 @@ function createConnection(onWrite, { connectGatt, projectionSupport = true } = {
         if (projectionSupport) notifyCapability(frame);
         return;
       }
-      await onWrite(frame, { frames, notifyAck, clock });
+      if (frame[3] !== 7) await onWrite(frame, { frames, notifyAck, clock });
     },
     writeValue: async () => {},
   };
@@ -139,6 +139,7 @@ test('long transfers can be acknowledged after the original timeout', async () =
     if (frame[6] === frame[7] - 1) notifyAck(frame);
   });
   await harness.connection.connect();
+  harness.frames.length = 0;
   await harness.run(harness.connection.sendDisplayText('x'.repeat(1500)));
   assert.equal(harness.frames.length, 150);
   assert.ok(harness.now() > 2500);
@@ -187,6 +188,7 @@ test('older watch apps receive the original document after the capability probe 
 test('thinking status uses one unacknowledged frame', async () => {
   const harness = createConnection(async () => {});
   await harness.connection.connect();
+  harness.frames.length = 0;
   await harness.connection.sendThinking();
   assert.equal(harness.frames.length, 1);
   assert.deepEqual(Array.from(harness.frames[0].slice(0, 4)), [0x42, 0x4d, 1, 5]);
@@ -199,6 +201,7 @@ test('late acknowledgement during a retry stops retransmission', async () => {
     if (frames.length === 4) notifyAck(frame);
   });
   await harness.connection.connect();
+  harness.frames.length = 0;
   await harness.run(harness.connection.sendDisplayText('x'.repeat(30)));
   assert.equal(harness.frames.length, 4);
   assert.equal(harness.timers.size, 0);
@@ -209,6 +212,7 @@ test('a delayed acknowledgement after the last chunk is accepted', async () => {
     if (frame[6] === frame[7] - 1) clock.setTimeout(() => notifyAck(frame), 9000);
   });
   await harness.connection.connect();
+  harness.frames.length = 0;
   await harness.run(harness.connection.sendDisplayText('hello'));
   assert.equal(harness.frames.length, 1);
   assert.equal(harness.timers.size, 0);
@@ -219,6 +223,7 @@ test('large results allow more time for the watch to finish processing', async (
     if (frame[6] === frame[7] - 1) clock.setTimeout(() => notifyAck(frame), 11000);
   });
   await harness.connection.connect();
+  harness.frames.length = 0;
   await harness.run(harness.connection.sendDisplayText('x'.repeat(2348)));
   assert.equal(harness.frames.length, 235);
   assert.equal(harness.timers.size, 0);
@@ -227,8 +232,21 @@ test('large results allow more time for the watch to finish processing', async (
 test('missing acknowledgement fails after three attempts and cleans up', async () => {
   const harness = createConnection(async () => {});
   await harness.connection.connect();
+  harness.frames.length = 0;
   await assert.rejects(harness.run(harness.connection.sendDisplayText('hello')), /after 3 delivery attempts/);
   assert.equal(harness.frames.length, 3);
+  assert.equal(harness.connection.pendingAcks.size, 0);
+  assert.equal(harness.timers.size, 0);
+});
+
+test('disconnect immediately fails a pending display acknowledgement', async () => {
+  const harness = createConnection(async () => {});
+  await harness.connection.connect();
+  harness.frames.length = 0;
+  const delivery = harness.connection.sendDisplayText('hello');
+  await new Promise(resolve => setImmediate(resolve));
+  harness.disconnectDevice();
+  await assert.rejects(delivery, /Watch disconnected before acknowledging/);
   assert.equal(harness.connection.pendingAcks.size, 0);
   assert.equal(harness.timers.size, 0);
 });
@@ -236,10 +254,12 @@ test('missing acknowledgement fails after three attempts and cleans up', async (
 test('watch rejection and write failures are reported without leaving acknowledgement waiters', async () => {
   const rejected = createConnection(async (frame, { notifyAck }) => notifyAck(frame, 1));
   await rejected.connection.connect();
+  rejected.frames.length = 0;
   await assert.rejects(rejected.run(rejected.connection.sendDisplayText('hello')), /Watch rejected the result/);
   assert.equal(rejected.connection.pendingAcks.size, 0);
   const failed = createConnection(async () => { throw new Error('write failed'); });
   await failed.connection.connect();
+  failed.frames.length = 0;
   await assert.rejects(failed.run(failed.connection.sendDisplayText('hello')), /write failed/);
   assert.equal(failed.connection.pendingAcks.size, 0);
   assert.equal(failed.timers.size, 0);

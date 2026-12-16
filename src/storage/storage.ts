@@ -1,12 +1,18 @@
 export type StorageValue = Record<string, unknown> | string | number | boolean | null | StorageValue[] | undefined;
 
+export type StorageMutation =
+  | { operation: 'put'; store: string; key: string; value: StorageValue }
+  | { operation: 'delete'; store: string; key: string };
+
 export interface StorageAdapter {
   readonly backend: 'sqlite-opfs' | 'indexeddb';
   get<T extends StorageValue>(store: string, key: string): Promise<T | undefined>;
   getAll<T extends StorageValue>(store: string): Promise<T[]>;
   entries<T extends StorageValue>(store: string): Promise<Array<{ key: string; value: T }>>;
   put(store: string, key: string, value: StorageValue): Promise<void>;
+  applyBatch(mutations: StorageMutation[]): Promise<void>;
   putIfAbsent(store: string, key: string, value: StorageValue): Promise<boolean>;
+  updateIfStatus(store: string, key: string, expectedStatus: string, value: StorageValue): Promise<boolean>;
   incrementNumber(store: string, key: string, amount: number): Promise<number>;
   delete(store: string, key: string): Promise<void>;
   clear(store: string): Promise<void>;
@@ -15,10 +21,12 @@ export interface StorageAdapter {
 
 type WorkerRequest = {
   id: number;
-  operation: 'get' | 'getAll' | 'entries' | 'put' | 'putIfAbsent' | 'incrementNumber' | 'delete' | 'clear' | 'close';
+  operation: 'get' | 'getAll' | 'entries' | 'put' | 'batch' | 'putIfAbsent' | 'updateIfStatus' | 'incrementNumber' | 'delete' | 'clear' | 'close';
   store: string;
   key?: string;
+  expectedStatus?: string;
   value?: StorageValue;
+  mutations?: StorageMutation[];
 };
 
 type WorkerResponse = { id: number; value?: StorageValue | StorageValue[]; error?: string };
@@ -82,8 +90,16 @@ class SqliteOpfsAdapter implements StorageAdapter {
     await this.request({ operation: 'put', store, key, value });
   }
 
+  async applyBatch(mutations: StorageMutation[]) {
+    await this.request({ operation: 'batch', store: '__registry__', mutations });
+  }
+
   async putIfAbsent(store: string, key: string, value: StorageValue) {
     return await this.request({ operation: 'putIfAbsent', store, key, value }) === true;
+  }
+
+  async updateIfStatus(store: string, key: string, expectedStatus: string, value: StorageValue) {
+    return await this.request({ operation: 'updateIfStatus', store, key, expectedStatus, value }) === true;
   }
 
   async incrementNumber(store: string, key: string, amount: number) {
@@ -164,6 +180,28 @@ class IndexedDbAdapter implements StorageAdapter {
     await this.transaction<IDBValidKey>('readwrite', objectStore => objectStore.put({ id: this.entryId(store, key), store, key, value }));
   }
 
+  async applyBatch(mutations: StorageMutation[]) {
+    if (!Array.isArray(mutations) || mutations.some(item =>
+      !item || (item.operation !== 'put' && item.operation !== 'delete')
+      || typeof item.store !== 'string' || typeof item.key !== 'string'
+      || (item.operation === 'put' && !Object.hasOwn(item, 'value')),
+    )) throw new TypeError('Storage batch contains an invalid mutation.');
+    await new Promise<void>((resolve, reject) => {
+      const transaction = this.db.transaction('entries', 'readwrite');
+      const objectStore = transaction.objectStore('entries');
+      for (const mutation of mutations) {
+        if (mutation.operation === 'put') {
+          objectStore.put({ id: this.entryId(mutation.store, mutation.key), store: mutation.store, key: mutation.key, value: mutation.value });
+        } else {
+          objectStore.delete(this.entryId(mutation.store, mutation.key));
+        }
+      }
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('Browser storage batch failed.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Browser storage batch was aborted.'));
+    });
+  }
+
   async putIfAbsent(store: string, key: string, value: StorageValue) {
     return new Promise<boolean>((resolve, reject) => {
       const transaction = this.db.transaction('entries', 'readwrite');
@@ -179,6 +217,28 @@ class IndexedDbAdapter implements StorageAdapter {
         }
       };
       transaction.oncomplete = () => resolve(inserted);
+      transaction.onerror = () => reject(transaction.error ?? new Error('Browser storage transaction failed.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Browser storage transaction was aborted.'));
+    });
+  }
+
+  async updateIfStatus(store: string, key: string, expectedStatus: string, value: StorageValue) {
+    return new Promise<boolean>((resolve, reject) => {
+      const transaction = this.db.transaction('entries', 'readwrite');
+      const objectStore = transaction.objectStore('entries');
+      const id = this.entryId(store, key);
+      let updated = false;
+      const request = objectStore.get(id);
+      request.onsuccess = () => {
+        const entry = request.result as IndexedEntry | undefined;
+        if (entry?.value && typeof entry.value === 'object'
+          && !Array.isArray(entry.value) && entry.value.status === expectedStatus) {
+          objectStore.put({ ...entry, value });
+          updated = true;
+        }
+      };
+      request.onerror = () => reject(request.error ?? new Error('Browser storage request failed.'));
+      transaction.oncomplete = () => resolve(updated);
       transaction.onerror = () => reject(transaction.error ?? new Error('Browser storage transaction failed.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Browser storage transaction was aborted.'));
     });
@@ -241,12 +301,7 @@ export async function openUserStorage(): Promise<OpenStorageResult> {
     try {
       opfs = await SqliteOpfsAdapter.open();
       if (await opfs.get('meta', 'indexedDbImportV1') !== true) {
-        for (const store of ['meta', 'providers', 'tools', 'records', 'assets', 'embeddings', 'workflows', 'operations', 'usage', 'preferences', 'requestStats', 'telemetryQueue']) {
-          for (const entry of await fallback.entries<StorageValue>(store)) {
-            const current = await opfs.get(store, entry.key);
-            if (current === undefined) await opfs.put(store, entry.key, entry.value);
-          }
-        }
+        await copyIndexedDbToOpfs(fallback, opfs);
         await opfs.put('meta', 'indexedDbImportV1', true);
       }
       storage = opfs;
@@ -288,9 +343,31 @@ export function createMemoryStorage(): StorageAdapter {
       return [...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key: key.slice(prefix.length), value: structuredClone(value) as T }));
     },
     async put(store: string, key: string, value: StorageValue) { values.set(id(store, key), structuredClone(value)); },
+    async applyBatch(mutations: StorageMutation[]) {
+      if (!Array.isArray(mutations) || mutations.some(item =>
+        !item || (item.operation !== 'put' && item.operation !== 'delete')
+        || typeof item.store !== 'string' || typeof item.key !== 'string'
+        || (item.operation === 'put' && !Object.hasOwn(item, 'value')),
+      )) throw new TypeError('Storage batch contains an invalid mutation.');
+      const clones = mutations.map(item => item.operation === 'put'
+        ? { ...item, value: structuredClone(item.value) }
+        : item);
+      for (const mutation of clones) {
+        if (mutation.operation === 'put') values.set(id(mutation.store, mutation.key), mutation.value);
+        else values.delete(id(mutation.store, mutation.key));
+      }
+    },
     async putIfAbsent(store: string, key: string, value: StorageValue) {
       const entryId = id(store, key);
       if (values.has(entryId)) return false;
+      values.set(entryId, structuredClone(value));
+      return true;
+    },
+    async updateIfStatus(store: string, key: string, expectedStatus: string, value: StorageValue) {
+      const entryId = id(store, key);
+      const current = values.get(entryId);
+      if (!current || typeof current !== 'object' || Array.isArray(current)
+        || !('status' in current) || current.status !== expectedStatus) return false;
       values.set(entryId, structuredClone(value));
       return true;
     },
@@ -310,4 +387,13 @@ export function createMemoryStorage(): StorageAdapter {
     },
     close() {},
   };
+}
+
+export async function copyIndexedDbToOpfs(source: StorageAdapter, target: StorageAdapter) {
+  for (const store of ['meta', 'providers', 'tools', 'records', 'assets', 'embeddings', 'workflows', 'operations', 'usage', 'preferences', 'requestStats', 'telemetryQueue']) {
+    await target.clear(store);
+    for (const entry of await source.entries<StorageValue>(store)) {
+      await target.put(store, entry.key, entry.value);
+    }
+  }
 }

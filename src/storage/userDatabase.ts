@@ -3,7 +3,7 @@ import toolSeed from '../../data/seed/tool-manifests.json' with { type: 'json' }
 import providerDataSeed from '../../data/seed/provider-data.json' with { type: 'json' };
 import retrievalConfig from '../../data/seed/tool-retrieval-config.json' with { type: 'json' };
 import embeddingSeed from '../../data/seed/tool-embeddings.json' with { type: 'json' };
-import { validateArguments } from '../intelligence/toolRegistry.js';
+import { validateArguments, validateProviderDefinition, validateToolDefinition } from '../intelligence/toolRegistry.js';
 import { validateFormats } from '../intelligence/argumentNormalization.js';
 import { seedOffsetDays, shiftSeedDates, utcDateString } from '../demo/seedDates.js';
 import {
@@ -14,11 +14,49 @@ import {
   EMBEDDING_REVISION,
   EMBEDDING_TOKENIZER,
 } from '../intelligence/embeddingModel.js';
-import { openUserStorage, type StorageAdapter, type StorageValue } from './storage.ts';
+import { openUserStorage, type StorageAdapter, type StorageMutation, type StorageValue } from './storage.ts';
 import type { RequestStatistic } from '../statistics';
 
 const APP_SCHEMA_VERSION = 2;
 const DEMO_CLOCK_TIME = '08:00:00+02:00';
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+const BACKUP_DATA_STORES = ['records', 'assets', 'embeddings', 'usage', 'requestStats'] as const;
+const RESTORE_STORES = [...BACKUP_DATA_STORES, 'workflows', 'telemetryQueue'] as const;
+
+function validateBackup(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Backup must be a JSON object.');
+  const backup = value as Record<string, unknown>;
+  let serialized: string | undefined;
+  try { serialized = JSON.stringify(value); }
+  catch (error) { throw new TypeError('Backup must contain only serializable JSON values.', { cause: error }); }
+  if (!serialized || new TextEncoder().encode(serialized).length > MAX_BACKUP_BYTES) {
+    throw new RangeError('Backup exceeds the 20 MB restore limit.');
+  }
+  if (backup.format !== 'cue-browser-backup' || backup.version !== 1
+    || !Number.isInteger(backup.schemaVersion) || Number(backup.schemaVersion) < 1
+    || Number(backup.schemaVersion) > APP_SCHEMA_VERSION
+    || !backup.data || typeof backup.data !== 'object' || Array.isArray(backup.data)) {
+    throw new TypeError('Backup format or schema version is unsupported.');
+  }
+  const source = backup.data as Record<string, unknown>;
+  const data = Object.fromEntries(BACKUP_DATA_STORES.map(store => {
+    const entries = source[store];
+    if (!Array.isArray(entries)) throw new TypeError(`Backup store '${store}' is invalid.`);
+    const keys = new Set<string>();
+    const validated = entries.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.key !== 'string' || !Object.hasOwn(entry, 'value')
+        || Object.keys(entry).some(key => key !== 'key' && key !== 'value')) {
+        throw new TypeError(`Backup entry ${store}[${index}] is invalid.`);
+      }
+      if (keys.has(entry.key)) throw new TypeError(`Backup store '${store}' contains duplicate keys.`);
+      keys.add(entry.key);
+      return { key: entry.key, value: entry.value as StorageValue };
+    });
+    return [store, validated];
+  }));
+  return data as Record<(typeof BACKUP_DATA_STORES)[number], Array<{ key: string; value: StorageValue }>>;
+}
 
 function currentDemoClock() {
   return `${utcDateString()}T${DEMO_CLOCK_TIME}`;
@@ -57,7 +95,19 @@ type ToolSeed = {
   requiredPermissions?: string[];
 };
 
-type StoredProvider = ProviderSeed & { toolIds: string[]; manifest: Record<string, unknown> };
+type StoredProvider = Record<string, unknown> & {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  status: string;
+  adapter: string;
+  transport: string;
+  demo: boolean;
+  initialized: boolean;
+  toolIds: string[];
+  manifest: Record<string, unknown>;
+};
 type StoredTool = ToolSeed & { executionAdapter: string; available: boolean };
 type StoredRecord = { providerId: string; recordType: string; recordId: string; value: Record<string, unknown>; origin: 'demo-seed' | 'user' };
 type StoredAsset = Record<string, unknown> & { id: string; origin: 'demo-seed' | 'user' };
@@ -106,6 +156,42 @@ function stableStringify(value: unknown): string {
 async function sha256(value: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function storedProviderDefinition(
+  definition: Record<string, unknown>,
+  status: 'available' | 'disabled',
+  initialized: boolean,
+  toolIds: string[],
+): StoredProvider {
+  validateProviderDefinition(definition);
+  const source = JSON.parse(JSON.stringify(definition)) as Record<string, unknown>;
+  const sourceManifest = source.manifest && typeof source.manifest === 'object' && !Array.isArray(source.manifest)
+    ? source.manifest as Record<string, unknown>
+    : {};
+  delete source.manifest;
+  delete source.toolIds;
+  delete source.execute;
+  const manifest = {
+    ...sourceManifest,
+    ...source,
+    status,
+    toolIds: [...toolIds],
+  };
+  return {
+    ...source,
+    id: String(source.id),
+    name: String(source.name),
+    description: String(source.description),
+    version: String(source.version),
+    status,
+    adapter: String(source.adapter),
+    transport: String(source.transport),
+    demo: source.demo === true,
+    initialized,
+    toolIds: [...toolIds],
+    manifest,
+  };
 }
 
 function assertConversationState(state: unknown): asserts state is Record<string, unknown> {
@@ -211,6 +297,7 @@ export class UserDatabase {
       const toolIds = toolsByProvider.get(provider.id) ?? [];
       const stored: StoredProvider = {
         ...provider,
+        initialized: true,
         toolIds,
         manifest: { ...provider, toolIds },
       };
@@ -287,6 +374,150 @@ export class UserDatabase {
     return records.filter(item => item.providerId === providerId && item.recordType === recordType)
       .sort((left, right) => left.recordId.localeCompare(right.recordId))
       .map(presentRecord);
+  }
+
+  async getProviderDefinition(providerId: string) {
+    return this.storage.get<StoredProvider>('providers', providerId);
+  }
+
+  async getToolDefinition(toolId: string) {
+    return this.storage.get<StoredTool>('tools', toolId);
+  }
+
+  async registerProviderDefinition(definition: Record<string, unknown>) {
+    const stored = storedProviderDefinition(definition, 'disabled', false, []);
+    if (!await this.storage.putIfAbsent('providers', stored.id, stored)) {
+      throw new Error(`Provider already registered: ${stored.id}`);
+    }
+    return stored;
+  }
+
+  async updateProviderDefinition(definition: Record<string, unknown>) {
+    validateProviderDefinition(definition);
+    const providerId = String(definition.id);
+    const current = await this.getProviderDefinition(providerId);
+    if (!current) throw new Error(`Cannot update an unregistered provider: ${providerId}`);
+    if (definition.adapter !== current.adapter) throw new Error(`Provider adapter cannot be changed in place: ${providerId}`);
+    const stored = storedProviderDefinition(
+      { ...current, ...definition, id: providerId },
+      current.status === 'available' ? 'available' : 'disabled',
+      current.initialized === true,
+      current.toolIds ?? [],
+    );
+    await this.storage.put('providers', providerId, stored);
+    return stored;
+  }
+
+  async setProviderStatus(providerId: string, status: 'available' | 'disabled') {
+    if (status !== 'available' && status !== 'disabled') throw new TypeError('Provider status is invalid.');
+    const current = await this.getProviderDefinition(providerId);
+    if (!current) throw new Error(`Cannot update an unregistered provider: ${providerId}`);
+    const stored = storedProviderDefinition(current, status, current.initialized === true, current.toolIds ?? []);
+    await this.storage.put('providers', providerId, stored);
+    return stored;
+  }
+
+  async setProviderInitialized(providerId: string, initialized: boolean) {
+    if (typeof initialized !== 'boolean') throw new TypeError('Provider initialization state is invalid.');
+    const current = await this.getProviderDefinition(providerId);
+    if (!current) throw new Error(`Cannot update an unregistered provider: ${providerId}`);
+    const stored = { ...current, initialized };
+    await this.storage.put('providers', providerId, stored);
+    return stored;
+  }
+
+  async removeProviderDefinition(providerId: string, { purgeRecords = false }: { purgeRecords?: boolean } = {}) {
+    const provider = await this.getProviderDefinition(providerId);
+    if (!provider) return false;
+    const mutations: StorageMutation[] = [
+      { operation: 'delete', store: 'providers', key: providerId },
+      ...(await this.storage.entries<StoredTool>('tools'))
+        .filter(entry => entry.value.providerId === providerId)
+        .map(entry => ({ operation: 'delete' as const, store: 'tools', key: entry.key })),
+    ];
+    if (purgeRecords) {
+      mutations.push(...(await this.storage.entries<StoredRecord>(RECORD_STORE))
+        .filter(entry => entry.value.providerId === providerId)
+        .map(entry => ({ operation: 'delete' as const, store: RECORD_STORE, key: entry.key })));
+    }
+    await this.storage.applyBatch(mutations);
+    return true;
+  }
+
+  async registerToolDefinition(definition: ToolSeed) {
+    validateToolDefinition(definition);
+    const provider = await this.getProviderDefinition(definition.providerId);
+    if (!provider) throw new Error(`Tool references an unregistered provider: ${definition.providerId}`);
+    const stored: StoredTool = {
+      ...JSON.parse(JSON.stringify(definition)),
+      available: true,
+      executionAdapter: provider.adapter,
+    };
+    if (!await this.storage.putIfAbsent('tools', definition.id, stored)) {
+      throw new Error(`Tool already registered: ${definition.id}`);
+    }
+    const toolIds = [...new Set([...(provider.toolIds ?? []), definition.id])].sort();
+    const updatedProvider = { ...provider, toolIds, manifest: { ...provider.manifest, toolIds } };
+    try {
+      await this.storage.put('providers', provider.id, updatedProvider);
+    } catch (error) {
+      await this.storage.delete('tools', definition.id);
+      throw error;
+    }
+    return stored;
+  }
+
+  async updateToolDefinition(definition: ToolSeed) {
+    validateToolDefinition(definition);
+    const current = await this.getToolDefinition(definition.id);
+    if (!current) throw new Error(`Cannot update an unregistered tool: ${definition.id}`);
+    if (current.providerId !== definition.providerId) throw new Error(`Tool ownership cannot be changed: ${definition.id}`);
+    if (current.confirmation === 'required' && definition.confirmation !== 'required') {
+      throw new Error(`Tool confirmation policy cannot be weakened: ${definition.id}`);
+    }
+    if (current.effect === 'side_effecting' && definition.effect !== 'side_effecting') {
+      throw new Error(`Tool effect policy cannot be weakened: ${definition.id}`);
+    }
+    const requiredPermissions = new Set(definition.requiredPermissions ?? []);
+    if ((current.requiredPermissions ?? []).some(permission => !requiredPermissions.has(permission))) {
+      throw new Error(`Tool permissions cannot be removed: ${definition.id}`);
+    }
+    const provider = await this.getProviderDefinition(definition.providerId);
+    if (!provider) throw new Error(`Tool provider is not registered: ${definition.providerId}`);
+    const stored: StoredTool = {
+      ...JSON.parse(JSON.stringify(definition)),
+      available: current.available,
+      executionAdapter: provider.adapter,
+    };
+    await this.storage.put('tools', definition.id, stored);
+    return stored;
+  }
+
+  async setToolAvailability(toolId: string, available: boolean) {
+    if (typeof available !== 'boolean') throw new TypeError('Tool availability is invalid.');
+    const current = await this.getToolDefinition(toolId);
+    if (!current) throw new Error(`Cannot update an unregistered tool: ${toolId}`);
+    const stored = { ...current, available };
+    await this.storage.put('tools', toolId, stored);
+    return stored;
+  }
+
+  async removeToolDefinition(toolId: string) {
+    const tool = await this.getToolDefinition(toolId);
+    if (!tool) return false;
+    const provider = await this.getProviderDefinition(tool.providerId);
+    const mutations: StorageMutation[] = [{ operation: 'delete', store: 'tools', key: toolId }];
+    if (provider) {
+      const toolIds = (provider.toolIds ?? []).filter(id => id !== toolId);
+      mutations.push({
+        operation: 'put',
+        store: 'providers',
+        key: provider.id,
+        value: { ...provider, toolIds, manifest: { ...provider.manifest, toolIds } },
+      });
+    }
+    await this.storage.applyBatch(mutations);
+    return true;
   }
 
   async getRecord(providerId: string, recordType: string, recordId: string) {
@@ -404,25 +635,39 @@ export class UserDatabase {
     await this.storage.put('preferences', key, value);
   }
 
-  async executeRegisteredTool(tool: StoredTool, provider: StoredProvider, arguments_: Record<string, unknown>, context: { confirmed?: boolean; operationId?: string }, execute: () => Promise<unknown>) {
-    if (!tool.available || provider.status !== 'available') throw new Error(`Provider unavailable: ${provider.id}`);
-    const requiredPermissions = tool.requiredPermissions ?? [];
-    const providerPermissions = (provider.manifest as { permissions?: string[] }).permissions ?? [];
-    if (requiredPermissions.some(permission => !providerPermissions.includes(permission))) {
-      throw new Error(`Provider lacks execution permission for ${tool.id}`);
+  async executeRegisteredTool(
+    tool: StoredTool,
+    provider: StoredProvider,
+    arguments_: Record<string, unknown>,
+    context: { confirmed?: boolean; operationId?: string },
+    execute: () => Promise<unknown>,
+    grantedPermissions: string[] = [],
+  ) {
+    const currentTool = await this.getToolDefinition(tool.id);
+    const currentProvider = await this.getProviderDefinition(provider.id);
+    if (!currentTool || !currentProvider || stableStringify(currentTool) !== stableStringify(tool)
+      || currentTool.providerId !== provider.id || currentProvider.adapter !== provider.adapter) {
+      throw new Error(`Tool or provider definition is stale: ${tool.id}`);
     }
-    const validation = validateArguments(tool.parameters, arguments_);
-    if (!validation.valid) throw new TypeError(`Invalid arguments for ${tool.id}: ${validation.errors.join('; ')}`);
-    const formatErrors = validateFormats(tool.parameters, arguments_);
-    if (formatErrors.length) throw new TypeError(`Invalid arguments for ${tool.id}: ${formatErrors.join('; ')}`);
-    const sideEffect = tool.confirmation === 'required';
-    if (sideEffect && context.confirmed !== true) throw new Error(`Confirmation required for ${tool.id}`);
+    if (!currentTool.available || currentProvider.status !== 'available') {
+      throw new Error(`Provider unavailable: ${currentProvider.id}`);
+    }
+    const requiredPermissions = currentTool.requiredPermissions ?? [];
+    if (requiredPermissions.some(permission => !grantedPermissions.includes(permission))) {
+      throw new Error(`Provider lacks host-granted permission for ${currentTool.id}`);
+    }
+    const validation = validateArguments(currentTool.parameters, arguments_);
+    if (!validation.valid) throw new TypeError(`Invalid arguments for ${currentTool.id}: ${validation.errors.join('; ')}`);
+    const formatErrors = validateFormats(currentTool.parameters, arguments_);
+    if (formatErrors.length) throw new TypeError(`Invalid arguments for ${currentTool.id}: ${formatErrors.join('; ')}`);
+    const sideEffect = currentTool.confirmation === 'required';
+    if (sideEffect && context.confirmed !== true) throw new Error(`Confirmation required for ${currentTool.id}`);
     if (!sideEffect) return execute();
     const operationId = context.operationId;
     if (typeof operationId !== 'string' || !operationId || operationId.length > 160) throw new TypeError('A valid operation ID is required for a side effect.');
-    const payloadHash = await sha256(stableStringify({ toolId: tool.id, arguments: arguments_ }));
+    const payloadHash = await sha256(stableStringify({ toolId: currentTool.id, arguments: arguments_ }));
     const operation = {
-      toolId: tool.id,
+      toolId: currentTool.id,
       payloadHash,
       status: 'executing',
       updatedAt: new Date().toISOString(),
@@ -444,13 +689,25 @@ export class UserDatabase {
         }
       }
       if (existing.status === 'completed') return existing.result;
-      if (existing.status === 'executing') throw new Error('The matching operation is still in progress; it was not started again.');
+      if (existing.status === 'executing') {
+        const interrupted = { ...existing, status: 'interrupted', updatedAt: new Date().toISOString() };
+        if (await this.storage.updateIfStatus('operations', operationId, 'executing', interrupted)) {
+          existing = interrupted;
+        } else {
+          const current = await this.storage.get<typeof existing>('operations', operationId);
+          if (!current) throw new Error('The in-progress operation state disappeared.');
+          existing = current;
+        }
+      }
+      if (existing.status === 'interrupted') {
+        throw new Error('The operation outcome is uncertain after interruption; verify whether the action completed before retrying.');
+      }
       throw new Error(`Operation cannot be safely repeated after status ${existing.status}.`);
     }
     try {
       const result = await execute();
       await this.storage.put('operations', operationId, {
-        toolId: tool.id,
+        toolId: currentTool.id,
         payloadHash,
         status: 'completed',
         result: result as StorageValue,
@@ -513,6 +770,37 @@ export class UserDatabase {
       schemaVersion: await this.storage.get('meta', 'schemaVersion'),
       data,
     };
+  }
+
+  async importBackup(value: unknown) {
+    const data = validateBackup(value);
+    const previous = Object.fromEntries(await Promise.all(RESTORE_STORES.map(async store => [
+      store,
+      await this.storage.entries<StorageValue>(store),
+    ]))) as Record<(typeof RESTORE_STORES)[number], Array<{ key: string; value: StorageValue }>>;
+    const previousEmbeddingVersion = await this.storage.get('meta', 'toolEmbeddingsVersion');
+    try {
+      for (const store of RESTORE_STORES) await this.storage.clear(store);
+      for (const store of BACKUP_DATA_STORES) {
+        for (const entry of data[store]) await this.storage.put(store, entry.key, entry.value);
+      }
+      await this.storage.delete('workflows', 'active');
+      await this.storage.delete('meta', 'toolEmbeddingsVersion');
+      await this.initializeSeed();
+      return Object.fromEntries(BACKUP_DATA_STORES.map(store => [store, data[store].length]));
+    } catch (error) {
+      try {
+        for (const store of RESTORE_STORES) {
+          await this.storage.clear(store);
+          for (const entry of previous[store]) await this.storage.put(store, entry.key, entry.value);
+        }
+        if (previousEmbeddingVersion === undefined) await this.storage.delete('meta', 'toolEmbeddingsVersion');
+        else await this.storage.put('meta', 'toolEmbeddingsVersion', previousEmbeddingVersion);
+      } catch (restoreError) {
+        throw new AggregateError([error, restoreError], 'Backup restoration failed and the previous local data could not be fully restored.');
+      }
+      throw error;
+    }
   }
 
   close() {

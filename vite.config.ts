@@ -4,12 +4,69 @@ import { pipeline } from 'node:stream/promises';
 import { externalAiConfig, handleOpenRouterRequest } from './netlify/functions/openrouter.mjs';
 import { handleGlobalStats } from './netlify/functions/global-stats.mjs';
 import transcribe from './netlify/edge-functions/transcribe.js';
+import { LANDING_COPY, ONBOARDING_POINTER, SITE } from './src/site/siteContent.js';
 
 const csp = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 const isolationHeaders = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
 };
+
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]!);
+}
+
+function seoMetadata(): Plugin {
+  return {
+    name: 'cue-seo-metadata',
+    transformIndexHtml(html) {
+      const title = escapeHtml(SITE.title);
+      const description = escapeHtml(SITE.description);
+      const canonical = escapeHtml(SITE.canonicalUrl);
+      const image = escapeHtml(new URL(SITE.logoPath, SITE.origin).href);
+      const structuredData = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'SoftwareApplication',
+        name: SITE.name,
+        applicationCategory: 'ProductivityApplication',
+        operatingSystem: 'Web',
+        description: SITE.description,
+        url: SITE.canonicalUrl,
+      }).replace(/</g, '\\u003c');
+      const head = `<meta name="description" content="${description}" />
+    <meta name="robots" content="index,follow" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="canonical" href="${canonical}" />
+    <link rel="alternate" type="text/markdown" href="${escapeHtml(new URL('/landing.md', SITE.origin).href)}" />
+    <link rel="describedby" href="${escapeHtml(new URL('/llms.txt', SITE.origin).href)}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="${escapeHtml(SITE.name)}" />
+    <meta property="og:title" content="${title}" />
+    <meta property="og:description" content="${description}" />
+    <meta property="og:url" content="${canonical}" />
+    <meta property="og:image" content="${image}" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="${title}" />
+    <meta name="twitter:description" content="${description}" />
+    <meta name="twitter:image" content="${image}" />
+    <script type="application/ld+json">${structuredData}</script>`;
+      const fallback = `<main>
+      <h1>${escapeHtml(SITE.name)}</h1>
+      <p>${description}</p>
+      <h2>${escapeHtml(LANDING_COPY.headline)}</h2>
+      <p>${escapeHtml(LANDING_COPY.intro)}</p>
+      <p><a href="${escapeHtml(new URL('/prompt.md', SITE.origin).href)}">${escapeHtml(ONBOARDING_POINTER)}</a></p>
+      <p><a href="/landing.md">Read the Cue overview</a> or <a href="/README.md">read the project documentation</a>.</p>
+    </main>`;
+      return html
+        .replace('<!-- CUE_SEO_HEAD -->', head)
+        .replace('<!-- CUE_SEO_FALLBACK -->', fallback)
+        .replace('<title>Cue</title>', `<title>${title}</title>`);
+    },
+  };
+}
 
 function transcriptionProxy(): Plugin {
   const middleware = (server: ViteDevServer | PreviewServer) => {
@@ -105,7 +162,7 @@ function securityHeaders(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
-    plugins: [securityHeaders(), transcriptionProxy(), openRouterProxy(externalAiConfig(env)), globalStatsProxy(env.DATABASE_URL)],
+    plugins: [seoMetadata(), securityHeaders(), transcriptionProxy(), openRouterProxy(externalAiConfig(env)), globalStatsProxy(env.DATABASE_URL)],
     optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },
     worker: { format: 'es' },
     server: { host: '127.0.0.1', port: 5173, strictPort: true },

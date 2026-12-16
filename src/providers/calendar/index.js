@@ -55,7 +55,7 @@ export default {
       found.sort((left, right) => String(left.start).localeCompare(String(right.start)) * (arguments_.sort === 'start_descending' ? -1 : 1));
       const actions = found.map(item => ({ id: `open-${item.id}`, toolId: 'calendar.get_event', arguments: { eventId: item.id }, label: 'Open event' }));
       const elements = found.map(item => {
-        const element = card(item.title, `${item.start} — ${item.end}`, `${item.location ?? ''} · ${item.id}`);
+        const element = card(item.title, `${item.start} to ${item.end}`, `${item.location ?? ''} · ${item.id}`);
         element.children.push({ type: 'action', actionId: `open-${item.id}`, label: 'Open event' });
         return element;
       });
@@ -65,7 +65,7 @@ export default {
     if (toolId === 'calendar.get_event') {
       const item = await database.getRecord(providerId, 'events', arguments_.eventId);
       return item
-        ? document(providerId, providerName, item.title, [card(item.title, `${item.start} — ${item.end}`, item.location ?? '')])
+        ? document(providerId, providerName, item.title, [card(item.title, `${item.start} to ${item.end}`, item.location ?? '')])
         : empty(providerId, providerName, 'Calendar event', arguments_.eventId);
     }
     if (toolId === 'calendar.create_event') {
@@ -80,7 +80,7 @@ export default {
         location: arguments_.location ?? 'Demo location',
       };
       await database.putRecord(providerId, 'events', item);
-      return document(providerId, providerName, 'Event created', [card(item.title, `${item.start} — ${item.end}`, item.location)], { state: 'success' });
+      return document(providerId, providerName, 'Event created', [card(item.title, `${item.start} to ${item.end}`, item.location)], { state: 'success' });
     }
     if (toolId === 'calendar.check_availability') {
       const start = parseDateTime(arguments_.start, 'Availability interval start');
@@ -94,7 +94,7 @@ export default {
       });
       const label = conflicts.length ? 'Unavailable' : 'Available';
       return document(providerId, providerName, 'Calendar availability', [
-        card(label, `${start.value} — ${end.value}`, conflicts.map(item => item.title).join(', ')),
+        card(label, `${start.value} to ${end.value}`, conflicts.map(item => item.title).join(', ')),
       ]);
     }
     if (toolId === 'calendar.delete_event') {
@@ -112,7 +112,7 @@ export default {
       const end = parseDateTime(updated.end, 'Calendar event end');
       if (compareDateTimes(start, end) === undefined || end.timestamp <= start.timestamp) throw new RangeError('Calendar event end must follow its start.');
       await database.putRecord(providerId, 'events', updated);
-      return document(providerId, providerName, 'Event updated', [card(updated.title, `${updated.start} — ${updated.end}`, updated.location ?? '')], { state: 'success' });
+      return document(providerId, providerName, 'Event updated', [card(updated.title, `${updated.start} to ${updated.end}`, updated.location ?? '')], { state: 'success' });
     }
     throw new Error(`Unsupported Calendar tool: ${toolId}`);
   },

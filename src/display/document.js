@@ -121,6 +121,30 @@ export function hasMessageElement(document) {
   return document.pages?.some(page => containsMessage(page.elements)) ?? false;
 }
 
+export function withExecutionMode(document, executionMode) {
+  const labels = {
+    local: 'Local AI only',
+    hybrid: 'Hybrid: local and external AI',
+    external: 'External AI only',
+  };
+  if (!Object.hasOwn(labels, executionMode)) throw new TypeError('Execution mode is unsupported.');
+  if (document.metadata?.executionMode === executionMode) return document;
+  return {
+    ...document,
+    metadata: { ...document.metadata, executionMode },
+    pages: document.pages.map((page, index) => index === document.pages.length - 1
+      ? {
+        ...page,
+        elements: [...page.elements, {
+          type: 'text',
+          text: `Execution mode: ${labels[executionMode]}`,
+          role: 'caption',
+        }],
+      }
+      : page),
+  };
+}
+
 /** @param {{id: string, title: string, source: {app: string, name: string}, state?: string, elements?: any[], actions?: any[], assets?: any[], pageTitle?: string, message?: string, metadata?: object}} options */
 export function createDisplayDocument({ id, title, source, state = 'ready', elements = [], actions = [], assets = [], pageTitle, message, metadata }) {
   const document = { schema: 'cue.display', version: 1, id, title, source, state, pages: [{ id: `${id}-page-1`, ...(pageTitle ? { title: pageTitle } : {}), elements }], actions, assets, ...(message ? { message } : {}), ...(metadata ? { metadata } : {}) };

@@ -1,11 +1,11 @@
-import { cosineSimilarity } from './semanticTools.js';
+import { cosineSimilarity, lexicalSimilarity } from './semanticTools.js';
 
 async function hashContent(content) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
   return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-export async function buildProviderDataIndex({ providers, data, embed, dimensions = 384, recordIds }) {
+export async function buildProviderDataIndex({ providers, data, embed, dimensions = 384, recordIds, onEmbeddingError }) {
   const index = [];
   for (const provider of providers) {
     const config = provider.manifest?.contextSearch;
@@ -20,11 +20,16 @@ export async function buildProviderDataIndex({ providers, data, embed, dimension
         if (!content) continue;
         const indexId = `${provider.id}:${recordType}:${record.id}`;
         if (recordIds && !recordIds.has(indexId)) continue;
-        const result = await embed(content);
-        const vector = Array.isArray(result) ? result : result.vector;
-        const actualDimensions = result.dimensions ?? vector?.length;
-        if (!Array.isArray(vector) || actualDimensions !== dimensions || vector.length !== dimensions) {
-          throw new Error(`Unexpected provider-data embedding for ${provider.id}.${recordType}: expected ${dimensions} dimensions`);
+        let vector;
+        try {
+          const result = await embed(content);
+          vector = Array.isArray(result) ? result : result.vector;
+          const actualDimensions = result.dimensions ?? vector?.length;
+          if (!Array.isArray(vector) || actualDimensions !== dimensions || vector.length !== dimensions) {
+            throw new Error(`Unexpected provider-data embedding for ${provider.id}.${recordType}: expected ${dimensions} dimensions`);
+          }
+        } catch (error) {
+          onEmbeddingError?.(error, { providerId: provider.id, recordType, recordId: String(record.id) });
         }
         index.push({
           namespace: 'provider-data',
@@ -43,12 +48,14 @@ export async function buildProviderDataIndex({ providers, data, embed, dimension
   return index;
 }
 
-export function searchProviderData(queryVector, index, { providerIds = [], limit = 3, threshold = 0.3 } = {}) {
+export function searchProviderData(queryVector, index, { providerIds = [], limit = 3, threshold = 0.3, queryText = '' } = {}) {
   const allowedProviders = new Set(providerIds);
   const byProvider = new Map();
   for (const item of index) {
     if (item.namespace !== 'provider-data' || !allowedProviders.has(item.providerId)) continue;
-    const similarity = cosineSimilarity(queryVector, item.vector);
+    const similarity = Array.isArray(queryVector) && Array.isArray(item.vector)
+      ? cosineSimilarity(queryVector, item.vector)
+      : lexicalSimilarity(queryText, item.text);
     if (similarity < threshold) continue;
     if (!byProvider.has(item.providerId)) byProvider.set(item.providerId, []);
     byProvider.get(item.providerId).push({ recordId: item.recordId, recordType: item.recordType, record: item.record, similarity, indexedAt: item.indexedAt });

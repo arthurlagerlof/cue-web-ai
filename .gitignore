@@ -20,3 +20,8 @@ cue_memory.db-wal
 *anki*backup*
 *anki*export*
 bangle*.glb
+
+# Locally installed agent skills
+.agents/skills/
+.claude/skills/
+skills-lock.json

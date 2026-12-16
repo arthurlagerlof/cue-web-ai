@@ -104,7 +104,7 @@ async function generate(prompt, maxTokens = 3000, onRequest, onCall, responseFor
     text = await readBounded(response);
     try { payload = JSON.parse(text); } catch { /* The response validation below reports invalid JSON. */ }
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw new Error('OpenRouter proxy did not respond within 60 seconds. Try again or use Web AI mode.');
+    if (error instanceof Error && error.name === 'AbortError') throw new Error('OpenRouter proxy did not respond within 60 seconds. Try again or use Local only (Web AI) mode.');
     throw new Error(`OpenRouter request failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     if (response) {

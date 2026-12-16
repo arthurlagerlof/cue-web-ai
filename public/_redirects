@@ -1,2 +1,3 @@
 /api/openrouter /.netlify/functions/openrouter 200
+/*.md /not-found.md 404
 /* /index.html 200

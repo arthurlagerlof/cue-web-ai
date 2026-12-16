@@ -11,8 +11,12 @@ export function matches(query, fields) {
   return [...terms].some(term => available.has(term));
 }
 
+function visibleText(value) {
+  return String(value).replace(/\s*\u2014\s*/g, ': ');
+}
+
 export function text(value, role = 'body') {
-  return { type: 'text', text: String(value), role };
+  return { type: 'text', text: visibleText(value), role };
 }
 
 export function card(title, body, caption) {
@@ -24,13 +28,13 @@ export function card(title, body, caption) {
 export function document(providerId, providerName, title, elements, { state = 'ready', message, assets = [], actions = [] } = {}) {
   return createDisplayDocument({
     id: `${providerId}-${state}`,
-    title,
-    source: { app: providerId, name: providerName },
+    title: visibleText(title),
+    source: { app: visibleText(providerId), name: visibleText(providerName) },
     state,
-    message,
+    message: message === undefined ? undefined : visibleText(message),
     elements,
-    assets,
-    actions,
+    assets: assets.map(asset => ({ ...asset, alt: asset.alt === undefined ? undefined : visibleText(asset.alt) })),
+    actions: actions.map(action => ({ ...action, label: action.label === undefined ? undefined : visibleText(action.label) })),
   });
 }
 

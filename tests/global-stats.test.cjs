@@ -36,6 +36,8 @@ const request = {
 test('telemetry accepts bounded request text and rejects unapproved fields', async () => {
   const { parseRequestStatistic } = await import('../netlify/functions/global-stats.mjs');
   assert.deepEqual(parseRequestStatistic(JSON.stringify(request)), request);
+  assert.equal(parseRequestStatistic(JSON.stringify({ ...request, selectedMode: 'local_only' })).selectedMode, 'local_only');
+  assert.equal(parseRequestStatistic(JSON.stringify({ ...request, selectedMode: 'web_ai' })).selectedMode, 'web_ai');
   assert.equal(parseRequestStatistic(JSON.stringify({ ...request, responseMs: 1800 })).responseMs, 1800);
   for (const body of [
     '{',
@@ -80,8 +82,8 @@ test('request ingestion deduplicates IDs and GET exposes aggregate data only', a
         }] };
       }
       if (sql.includes('jsonb_array_elements')) {
-        if (sql.includes('GROUP BY selected_mode')) return { rows: [{
-          selected_mode: 'dots3_always', requests: '2', period_start: '2026-11-17T06:00:00.000Z',
+        if (sql.includes('GROUP BY CASE WHEN selected_mode')) return { rows: [{
+          selected_mode: 'local_only', requests: '2', period_start: '2026-11-17T06:00:00.000Z',
           period_end: '2026-11-17T07:00:00.000Z', average_external_api_calls: 1.5,
           average_response_ms: 3000, average_local_inference_ms: 0, external_calls: '3',
           average_external_call_latency_ms: 1000, completion_rate: 0.5,
@@ -124,9 +126,11 @@ test('request ingestion deduplicates IDs and GET exposes aggregate data only', a
     const stats = JSON.parse(result.body);
     assert.equal(stats.sampleSize, 2);
     assert.equal(stats.averageExternalApiCalls, 1.5);
-    assert.equal(stats.bySelectedMode[0].requests, 0);
-    assert.equal(stats.bySelectedMode[2].averageInputTokens, 60);
-    assert.equal(stats.bySelectedMode[2].averageExternalCallLatencyMs, 1000);
+    assert.deepEqual(stats.bySelectedMode.map(mode => mode.mode), ['local_only', 'automatic', 'dots3_always']);
+    assert.equal(stats.bySelectedMode[0].requests, 2);
+    assert.equal(stats.bySelectedMode[0].averageInputTokens, 60);
+    assert.equal(stats.bySelectedMode[0].averageExternalCallLatencyMs, 1000);
+    assert.match(queries.find(query => query.sql.includes('GROUP BY CASE WHEN selected_mode')).sql, /CASE WHEN selected_mode = 'web_ai' THEN 'local_only'/);
     assert.equal(stats.completionRate, 0.5);
     assert.equal(stats.toolSuccessRate, 0.5);
     assert.equal(stats.byExternalModel[0].calls, 3);

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "cue",
+      "type": "skill-md",
+      "description": "Use when someone wants to understand, try, or contribute to Cue, a browser-first assistant demo for Bangle.js 2.",
+      "url": "/.well-known/agent-skills/cue/SKILL.md",
+      "digest": "sha256:d4884059e9814489e144f0e40f4010fcc0b0a96037432b63867124749fcfa2bc"
+    }
+  ]
+}

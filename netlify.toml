@@ -9,3 +9,11 @@ node_bundler = "esbuild"
 [[edge_functions]]
 path = "/api/transcribe"
 function = "transcribe"
+
+[[edge_functions]]
+path = "/"
+function = "agent-markdown"
+
+[[edge_functions]]
+path = "/landing"
+function = "agent-markdown"

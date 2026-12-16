@@ -1,5 +1,5 @@
 export type ExecutionMode = 'local' | 'external' | 'hybrid';
-export type SelectedMode = 'web_ai' | 'automatic' | 'dots3_always';
+export type SelectedMode = 'local_only' | 'web_ai' | 'automatic' | 'dots3_always';
 export type CompletionStatus = 'completed' | 'clarification' | 'awaiting_confirmation' | 'failed' | 'cancelled';
 
 export type ExternalModelCall = {
@@ -171,7 +171,7 @@ export function restoreRequestMeasurement(value: unknown): RequestMeasurement {
   if (typeof source.requestId !== 'string' || typeof source.startedAt !== 'string'
     || typeof source.startedAtMs !== 'number' || !Number.isSafeInteger(source.startedAtMs) || source.startedAtMs < 0
     || Date.parse(source.startedAt) !== source.startedAtMs
-    || (source.selectedMode !== undefined && source.selectedMode !== null && !['web_ai', 'automatic', 'dots3_always'].includes(String(source.selectedMode)))
+    || (source.selectedMode !== undefined && source.selectedMode !== null && !['local_only', 'web_ai', 'automatic', 'dots3_always'].includes(String(source.selectedMode)))
     || (source.requestText !== undefined && source.requestText !== null && typeof source.requestText !== 'string')
     || typeof source.localProcessing !== 'boolean'
     || !Array.isArray(source.localModels) || source.localModels.some(model => typeof model !== 'string')
@@ -260,6 +260,12 @@ export function recordToolExecution(measurement: RequestMeasurement | undefined,
   if (measurement.toolCalls > 1) measurement.multiStep = true;
 }
 
+export function getExecutionMode(measurement: RequestMeasurement): ExecutionMode {
+  const hasLocal = measurement.localProcessing || measurement.localModels.size > 0;
+  const hasExternal = measurement.externalModels.length > 0;
+  return hasLocal && hasExternal ? 'hybrid' : hasExternal ? 'external' : 'local';
+}
+
 export function recordClarification(measurement: RequestMeasurement | undefined) {
   if (measurement) measurement.clarifications++;
 }
@@ -276,9 +282,7 @@ export function completeRequestMeasurement(
   if (measurement.completed) return measurement.completed;
   if (!Number.isSafeInteger(completedAtMs) || completedAtMs < 0) throw new RangeError('Request completion time is invalid.');
   const finishedAtMs = Math.max(completedAtMs, measurement.startedAtMs);
-  const hasLocal = measurement.localProcessing || measurement.localModels.size > 0;
-  const hasExternal = measurement.externalModels.length > 0;
-  const executionMode: ExecutionMode = hasLocal && hasExternal ? 'hybrid' : hasExternal ? 'external' : 'local';
+  const executionMode = getExecutionMode(measurement);
   const inputTokens = measurement.externalModels.reduce((total, call) => total + (call.inputTokens ?? 0), 0);
   const outputTokens = measurement.externalModels.reduce((total, call) => total + (call.outputTokens ?? 0), 0);
   measurement.completed = {
@@ -321,8 +325,9 @@ export function calculateStatistics(records: RequestStatistic[], requestText?: s
   const totalToolCalls = ordered.reduce((total, record) => total + record.toolCalls, 0);
   const totalToolFailures = ordered.reduce((total, record) => total + record.toolFailures, 0);
   const externalCalls = ordered.flatMap(record => record.externalModels);
-  const bySelectedMode: ModeStatistics[] = (['web_ai', 'automatic', 'dots3_always'] as const).map(mode => {
-    const subset = ordered.filter(record => record.selectedMode === mode);
+  const bySelectedMode: ModeStatistics[] = (['local_only', 'automatic', 'dots3_always'] as const).map(mode => {
+    const subset = ordered.filter(record => record.selectedMode === mode
+      || (mode === 'local_only' && record.selectedMode === 'web_ai'));
     const calls = subset.flatMap(record => record.externalModels);
     const toolCalls = subset.reduce((sum, record) => sum + record.toolCalls, 0);
     const failures = subset.reduce((sum, record) => sum + record.toolFailures, 0);
@@ -443,6 +448,10 @@ export function flushTelemetryQueue(
     let failed = 0;
     let retryDelay: number | undefined;
     for (const item of await database.getPendingTelemetry()) {
+      if (await database.getPreference('sharePublicTelemetryWithRequestText') !== true) {
+        await database.clearPendingTelemetry();
+        break;
+      }
       if (item.nextAttemptAt > now) {
         retryDelay = Math.min(retryDelay ?? item.nextAttemptAt - now, item.nextAttemptAt - now);
         continue;

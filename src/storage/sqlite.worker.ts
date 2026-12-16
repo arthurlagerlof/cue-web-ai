@@ -1,13 +1,15 @@
 /// <reference lib="webworker" />
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
-import type { StorageValue } from './storage';
+import type { StorageMutation, StorageValue } from './storage';
 
 type Request = {
   id: number;
-  operation: 'get' | 'getAll' | 'entries' | 'put' | 'putIfAbsent' | 'incrementNumber' | 'delete' | 'clear' | 'close';
+  operation: 'get' | 'getAll' | 'entries' | 'put' | 'batch' | 'putIfAbsent' | 'updateIfStatus' | 'incrementNumber' | 'delete' | 'clear' | 'close';
   store: string;
   key?: string;
+  expectedStatus?: string;
   value?: StorageValue;
+  mutations?: StorageMutation[];
 };
 
 const databasePromise = sqlite3InitModule().then(sqlite3 => {
@@ -43,9 +45,52 @@ self.addEventListener('message', async event => {
     } else if (request.operation === 'put') {
       db.exec({ sql: 'INSERT INTO cue_entries(store,entry_key,value_json) VALUES(?,?,?) ON CONFLICT(store,entry_key) DO UPDATE SET value_json=excluded.value_json', bind: [request.store, request.key ?? '', JSON.stringify(request.value)] });
       self.postMessage({ id: request.id });
+    } else if (request.operation === 'batch') {
+      if (!Array.isArray(request.mutations) || request.mutations.some(item =>
+        !item || (item.operation !== 'put' && item.operation !== 'delete')
+        || typeof item.store !== 'string' || typeof item.key !== 'string'
+        || (item.operation === 'put' && !Object.hasOwn(item, 'value')),
+      )) throw new TypeError('Storage batch contains an invalid mutation.');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const mutation of request.mutations) {
+          if (mutation.operation === 'put') {
+            db.exec({
+              sql: 'INSERT INTO cue_entries(store,entry_key,value_json) VALUES(?,?,?) ON CONFLICT(store,entry_key) DO UPDATE SET value_json=excluded.value_json',
+              bind: [mutation.store, mutation.key, JSON.stringify(mutation.value)],
+            });
+          } else {
+            db.exec({ sql: 'DELETE FROM cue_entries WHERE store=? AND entry_key=?', bind: [mutation.store, mutation.key] });
+          }
+        }
+        db.exec('COMMIT');
+        self.postMessage({ id: request.id });
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     } else if (request.operation === 'putIfAbsent') {
       db.exec({ sql: 'INSERT OR IGNORE INTO cue_entries(store,entry_key,value_json) VALUES(?,?,?)', bind: [request.store, request.key ?? '', JSON.stringify(request.value)] });
       self.postMessage({ id: request.id, value: Number(db.selectValue('SELECT changes()')) === 1 });
+    } else if (request.operation === 'updateIfStatus') {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const stored = db.selectValue('SELECT value_json FROM cue_entries WHERE store=? AND entry_key=?', [request.store, request.key ?? '']);
+        const current = stored === undefined ? undefined : JSON.parse(String(stored));
+        const updated = !!current && typeof current === 'object' && !Array.isArray(current)
+          && current.status === request.expectedStatus;
+        if (updated) {
+          db.exec({
+            sql: 'UPDATE cue_entries SET value_json=? WHERE store=? AND entry_key=?',
+            bind: [JSON.stringify(request.value), request.store, request.key ?? ''],
+          });
+        }
+        db.exec('COMMIT');
+        self.postMessage({ id: request.id, value: updated });
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     } else if (request.operation === 'incrementNumber') {
       const amount = request.value;
       if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0) throw new RangeError('Counter increment is invalid.');

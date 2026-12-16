@@ -6,6 +6,7 @@ const {
   calculateStatistics,
   completeRequestMeasurement,
   flushTelemetryQueue,
+  getExecutionMode,
   markMultiStep,
   recordClarification,
   recordExternalCall,
@@ -32,6 +33,35 @@ test('index initialization time is excluded from request latency and survives re
   assert.equal(result.responseMs, 300);
   assert.equal(result.localInferenceMs, 25);
   assert.deepEqual(result.localModels, ['query-model']);
+});
+
+test('execution mode is derived from actual local and external model activity and restores local-only requests', () => {
+  const local = measuredRequest('execution-local', 1000, 'local_only');
+  recordLocalProcessing(local);
+  assert.equal(getExecutionMode(local), 'local');
+  assert.equal(restoreRequestMeasurement(serializeRequestMeasurement(local)).selectedMode, 'local_only');
+
+  const external = measuredRequest('execution-external', 1000, 'dots3_always');
+  recordExternalCall(external, {
+    provider: 'openrouter', model: 'planner', latencyMs: 20, success: true, made: true,
+  });
+  assert.equal(getExecutionMode(external), 'external');
+
+  recordLocalInference(external, 'MiniLM', 10);
+  assert.equal(getExecutionMode(external), 'hybrid');
+});
+
+test('response timing ends when a confirmation prompt is returned, not when the user confirms', () => {
+  const request = measuredRequest('confirmation-timing', 1000, 'local_only');
+  const prompt = completeRequestMeasurement(request, 'awaiting_confirmation', 1250);
+  assert.equal(prompt.responseMs, 250);
+
+  const laterConfirmation = completeRequestMeasurement(request, 'awaiting_confirmation', 900000);
+  assert.equal(laterConfirmation.responseMs, 250);
+  assert.equal(laterConfirmation.completionStatus, 'awaiting_confirmation');
+
+  const confirmationTurn = measuredRequest('confirmation-turn', 900000, 'local_only');
+  assert.equal(completeRequestMeasurement(confirmationTurn, 'completed', 900150).responseMs, 150);
 });
 
 test('request statistics preserve measured modes, latency, model calls, tool outcomes, and averages', () => {
@@ -100,7 +130,7 @@ test('request statistics preserve measured modes, latency, model calls, tool out
   assert.deepEqual(stats.byMode.map(mode => mode.mode), ['local', 'external', 'hybrid']);
   assert.equal(stats.byExternalModel.length, 3);
   assert.equal(stats.byExternalModel[0].model, 'dots-studio/dots-3-note-preview:free');
-  assert.deepEqual(stats.bySelectedMode.map(group => group.mode), ['web_ai', 'automatic', 'dots3_always']);
+  assert.deepEqual(stats.bySelectedMode.map(group => group.mode), ['local_only', 'automatic', 'dots3_always']);
   const [localGroup, automaticGroup, dotsGroup] = stats.bySelectedMode;
   assert.equal(localGroup.averageExternalCallLatencyMs, null);
   assert.equal(localGroup.averageInputTokens, 0);
@@ -113,6 +143,17 @@ test('request statistics preserve measured modes, latency, model calls, tool out
   assert.equal(dotsGroup.tokenSampleSize, 0);
   assert.equal(dotsGroup.periodStart, records[1].completedAt);
   assert.equal(dotsGroup.toolSuccessRate, 0.5);
+});
+
+test('legacy Web AI requests are grouped with Local only statistics', () => {
+  const legacy = measuredRequest('10000000-0000-4000-8000-000000000004', 1000, 'web_ai');
+  const current = measuredRequest('10000000-0000-4000-8000-000000000005', 2000, 'local_only');
+  const stats = calculateStatistics([
+    completeRequestMeasurement(legacy, 'completed', 1500),
+    completeRequestMeasurement(current, 'completed', 2500),
+  ]);
+  assert.deepEqual(stats.bySelectedMode.map(group => group.mode), ['local_only', 'automatic', 'dots3_always']);
+  assert.equal(stats.bySelectedMode[0].requests, 2);
 });
 
 test('empty groups and legacy records do not produce invented mode comparisons', () => {
@@ -207,4 +248,34 @@ test('local records are deduplicated and telemetry requires consent, retries off
   assert.equal(Object.hasOwn(uploaded.body, 'prompt'), false);
   assert.equal((await database.getPendingTelemetry()).length, 0);
   assert.equal((await database.getRequestStatistics()).length, 1);
+});
+
+test('opting out during a telemetry flush prevents later queued requests from uploading', async () => {
+  let sharingEnabled = true;
+  const queue = ['first', 'second'].map(requestId => ({
+    requestId,
+    statistic: { ...measuredRequest(`40000000-0000-4000-8000-${requestId === 'first' ? '000000000001' : '000000000002'}`, 100), requestText: requestId },
+    attempts: 0,
+    nextAttemptAt: 0,
+  }));
+  const database = {
+    getPreference: async () => sharingEnabled,
+    getPendingTelemetry: async () => queue.slice(),
+    updatePendingTelemetry: async () => {},
+    removePendingTelemetry: async requestId => {
+      const index = queue.findIndex(item => item.requestId === requestId);
+      if (index >= 0) queue.splice(index, 1);
+    },
+    clearPendingTelemetry: async () => { queue.length = 0; },
+  };
+  const uploads = [];
+  const result = await flushTelemetryQueue(database, async (_url, options) => {
+    const statistic = JSON.parse(options.body);
+    uploads.push(statistic.requestText);
+    sharingEnabled = false;
+    return new Response('', { status: 200 });
+  }, 0, false);
+  assert.deepEqual(result, { uploaded: 1, failed: 0 });
+  assert.deepEqual(uploads, ['first']);
+  assert.equal(queue.length, 0);
 });

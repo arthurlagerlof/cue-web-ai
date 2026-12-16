@@ -23,7 +23,7 @@ function fakeGpu() {
 }
 
 test('GPU benchmark uses the measured threshold and cleans up the device', async t => {
-  const { assessGpu } = await import('../src/services/deviceDefaults.js');
+  const { assessGpu, getDeviceDefaults } = await import('../src/services/deviceDefaults.js');
   const original = Object.getOwnPropertyDescriptor(global, 'GPUBufferUsage');
   Object.defineProperty(global, 'GPUBufferUsage', { value: { STORAGE: 1, COPY_DST: 2 }, configurable: true });
   t.after(() => {
@@ -35,6 +35,9 @@ test('GPU benchmark uses the measured threshold and cleans up the device', async
     const times = [1000, 1000 + milliseconds];
     const result = await assessGpu(fake.gpu, () => times.shift());
     assert.equal(result.preferLocal, preferLocal);
+    assert.deepEqual(getDeviceDefaults(result.preferLocal), preferLocal
+      ? { aiMode: 'local_only', transcriptionModel: 'tiny' }
+      : { aiMode: 'dots3_always', transcriptionModel: 'cloud' });
     assert.match(result.reason, new RegExp(`${milliseconds}\\.0 ms`));
     assert.equal(fake.dispatches.length, 9);
     assert.ok(fake.dispatches.every(([x, y]) => x === 32 && y === 32));

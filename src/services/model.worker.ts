@@ -163,6 +163,61 @@ async function transcribe(id: number, modelId: string, audio: Float32Array) {
   }
 }
 
+async function embed(id: number, modelId: string, text: string) {
+  const notice = (message: string) => postMessage({ id, stage: 'embed', status: 'notice', model: modelId, message });
+  const load = async (device: 'webgpu' | 'wasm') => {
+    notice(`MiniLM embedding loading on ${device === 'wasm' ? 'CPU (WASM)' : 'WebGPU'}`);
+    try {
+      const instance = await pipeline('feature-extraction', modelId, {
+        device,
+        dtype: 'q8',
+        revision: EMBEDDING_REVISION,
+      });
+      pipelines.embed = { modelId, instance, device };
+      return pipelines.embed;
+    } catch (error) {
+      throw new Error(`MiniLM embedding ${device} ${loadFailure(error)}`);
+    }
+  };
+  let entry = pipelines.embed;
+  if (!entry || entry.modelId !== modelId) {
+    if (await hasWebGpu(notice, 'MiniLM embedding')) {
+      try {
+        entry = await load('webgpu');
+      } catch (error) {
+        notice(`${errorDetail(error)}; retrying MiniLM on CPU (WASM)`);
+        entry = await load('wasm');
+      }
+    } else {
+      entry = await load('wasm');
+    }
+  }
+  const run = async (current: NonNullable<typeof entry>) => {
+    postMessage({ id, stage: 'embed', status: 'running', model: modelId });
+    const output = await current.instance(text, { pooling: 'mean', normalize: true });
+    const vector = Array.from(output.data as Float32Array);
+    return { vector, dimensions: output.dims?.at(-1) ?? vector.length };
+  };
+  try {
+    return await run(entry);
+  } catch (error) {
+    if (entry.device !== 'webgpu') throw new Error(`MiniLM embedding wasm inference error: ${errorDetail(error)}`);
+    notice(`MiniLM WebGPU inference error: ${errorDetail(error)}; retrying on CPU (WASM)`);
+    delete pipelines.embed;
+    try {
+      await entry.instance.dispose?.();
+    } catch (disposeError) {
+      notice(`MiniLM WebGPU cleanup failed: ${errorDetail(disposeError)}`);
+    }
+    entry = await load('wasm');
+    try {
+      return await run(entry);
+    } catch (wasmError) {
+      throw new Error(`MiniLM embedding wasm inference error: ${errorDetail(wasmError)}`);
+    }
+  }
+}
+
 self.onmessage = async (event: MessageEvent<RequestMessage>) => {
   const { id, stage } = event.data;
   let modelId: string | undefined;
@@ -200,15 +255,7 @@ self.onmessage = async (event: MessageEvent<RequestMessage>) => {
       result = await transcribe(id, modelId, audio);
     } else if (stage === 'embed') {
       if (!event.data.text?.trim()) throw new Error('Text to embed is empty.');
-      if (!pipelines.embed || pipelines.embed.modelId !== modelId) {
-        const instance = await pipeline('feature-extraction', modelId, { device: 'webgpu', dtype: 'q8', revision: EMBEDDING_REVISION });
-        pipelines.embed = { modelId, instance };
-      }
-      const modelPipeline = pipelines.embed.instance;
-      postMessage({ id, stage, status: 'running', model: modelId });
-      const output = await modelPipeline(event.data.text, { pooling: 'mean', normalize: true });
-      const vector = Array.from(output.data as Float32Array);
-      result = { vector, dimensions: output.dims?.at(-1) ?? vector.length };
+      result = await embed(id, modelId, event.data.text);
     }
     postMessage({ id, stage, status: 'complete', model: modelId, result });
   } catch (error) {

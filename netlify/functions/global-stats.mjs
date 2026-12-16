@@ -8,7 +8,8 @@ const MAX_DURATION_MS = 86400000;
 const MAX_COUNT = 10000;
 const MODES = new Set(['local', 'external', 'hybrid']);
 const COMPLETION_STATUSES = new Set(['completed', 'clarification', 'awaiting_confirmation', 'failed', 'cancelled']);
-const SELECTED_MODES = ['web_ai', 'automatic', 'dots3_always'];
+const SELECTED_MODES = ['local_only', 'automatic', 'dots3_always'];
+const ACCEPTED_SELECTED_MODES = new Set([...SELECTED_MODES, 'web_ai']);
 const requestKeys = [
   'requestId', 'startedAt', 'completedAt', 'executionMode', 'localModels', 'localProcessing', 'externalModels',
   'externalCalls', 'inputTokens', 'outputTokens', 'tokenUsageCalls', 'localInferenceMs',
@@ -107,7 +108,7 @@ export function parseRequestStatistic(body) {
     || value.externalAiMs !== externalModels.reduce((total, call) => total + call.latencyMs, 0)
     || value.responseMs > Date.parse(value.completedAt) - Date.parse(value.startedAt)
     || value.toolFailures > value.toolCalls || typeof value.multiStep !== 'boolean'
-    || (value.selectedMode !== null && !SELECTED_MODES.includes(value.selectedMode))
+    || (value.selectedMode !== null && !ACCEPTED_SELECTED_MODES.has(value.selectedMode))
     || (value.requestText !== null && (typeof value.requestText !== 'string' || Buffer.byteLength(value.requestText, 'utf8') > 100000))
     || !COMPLETION_STATUSES.has(value.completionStatus)) {
     throw new TypeError('Request statistics are inconsistent.');
@@ -227,7 +228,8 @@ async function loadAggregate(database, requestText) {
       WHERE selected_mode IS NOT NULL
       ${requestText === null ? '' : 'AND request_text = $1'}
     )
-    SELECT selected_mode, COUNT(*)::text AS requests,
+    SELECT CASE WHEN selected_mode = 'web_ai' THEN 'local_only' ELSE selected_mode END AS selected_mode,
+      COUNT(*)::text AS requests,
       MIN(completed_at)::text AS period_start, MAX(completed_at)::text AS period_end,
       AVG(external_calls)::float8 AS average_external_api_calls,
       AVG(response_ms)::float8 AS average_response_ms,
@@ -240,7 +242,8 @@ async function loadAggregate(database, requestText) {
       AVG(input_tokens) FILTER (WHERE tokens_complete)::float8 AS average_input_tokens,
       AVG(output_tokens) FILTER (WHERE tokens_complete)::float8 AS average_output_tokens,
       COUNT(*) FILTER (WHERE tokens_complete)::text AS token_sample_size
-    FROM measured GROUP BY selected_mode
+    FROM measured
+    GROUP BY CASE WHEN selected_mode = 'web_ai' THEN 'local_only' ELSE selected_mode END
   `, params);
   const row = totalsResult.rows[0];
   const sampleSize = safeInteger(row.sample_size, 'request count');

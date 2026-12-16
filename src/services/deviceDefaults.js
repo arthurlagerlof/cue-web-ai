@@ -3,6 +3,16 @@ const GPU_CHECK_TIMEOUT_MS = 5000;
 const MATRIX_SIZE = 256;
 const DISPATCHES = 8;
 
+/**
+ * @param {boolean} preferLocal
+ * @returns {{ aiMode: 'local_only' | 'dots3_always', transcriptionModel: 'tiny' | 'cloud' }}
+ */
+export function getDeviceDefaults(preferLocal) {
+  return preferLocal
+    ? { aiMode: 'local_only', transcriptionModel: 'tiny' }
+    : { aiMode: 'dots3_always', transcriptionModel: 'cloud' };
+}
+
 const shader = `
 @group(0) @binding(0) var<storage, read> a: array<f32>;
 @group(0) @binding(1) var<storage, read> b: array<f32>;

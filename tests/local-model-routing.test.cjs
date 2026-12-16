@@ -5,6 +5,7 @@ test('Automatic uses cloud only while the needed model is cold', async () => {
   const { shouldUseCloudWhileLoading } = await import('../src/intelligence/localModelRouting.js');
   assert.equal(shouldUseCloudWhileLoading('automatic', false, false), true);
   assert.equal(shouldUseCloudWhileLoading('automatic', true, false), false);
+  assert.equal(shouldUseCloudWhileLoading('local_only', false, false), false);
   assert.equal(shouldUseCloudWhileLoading('web_ai', false, false), false);
   assert.equal(shouldUseCloudWhileLoading('dots3_always', false, false), false);
   assert.equal(shouldUseCloudWhileLoading('automatic', false, true), false);

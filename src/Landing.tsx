@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import watchAppSource from '../watch/bangle-app.js?raw';
 import watchIconSource from '../watch/app-icon.js?raw';
 import { navigateTo } from './navigation';
+import { LANDING_COPY, ONBOARDING_POINTER, SITE } from './site/siteContent.js';
 import { watch } from './services/watch';
 import { DEMO_SCENARIOS } from './demo/demoScenarios.js';
 import type { UserDatabase } from './storage/userDatabase';
@@ -59,14 +60,14 @@ async function requestGlobalUsage(request: string) {
 }
 
 function formatAverage(value: number | null, digits = 1) {
-  return value === null ? '—' : value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
+  return value === null ? 'N/A' : value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
 }
 
 function formatPercent(value: number | null) {
-  return value === null ? '—' : `${value.toFixed(1)}%`;
+  return value === null ? 'N/A' : `${value.toFixed(1)}%`;
 }
 
-const modeLabels = { web_ai: 'Local only', automatic: 'Automatic', dots3_always: 'External only' } as const;
+const modeLabels = { local_only: 'Local only (Web AI)', web_ai: 'Local only (Web AI)', automatic: 'Automatic', dots3_always: 'External only' } as const;
 const comparisonMetrics: Array<{
   label: string;
   field: keyof ModeStatistics;
@@ -99,7 +100,7 @@ function ModeComparisons({ modes, filtered }: { modes: ModeStatistics[]; filtere
         {modes.map((mode, index) => <div className="statistics-bar-row" key={mode.mode}>
           <span>{modeLabels[mode.mode]}</span>
           <div className="statistics-bar-track" aria-hidden="true"><div className="statistics-bar" style={{ width: `${max && values[index] !== null ? values[index]! / max * 100 : 0}%` }} /></div>
-          <span>{values[index] === null ? '—' : `${formatAverage(values[index])} ${metric.unit}`} (n={metric.sample(mode)})</span>
+          <span>{values[index] === null ? 'N/A' : `${formatAverage(values[index])} ${metric.unit}`} (n={metric.sample(mode)})</span>
         </div>)}
       </div>;
     })}
@@ -419,14 +420,22 @@ export default function Landing() {
         </div>
         <div className="hero-fox" ref={foxRef} aria-hidden="true" />
         <div className="hero-copy">
-          <h1 id="landing-title">Cue</h1>
+          <h1 id="landing-title">{SITE.name}</h1>
         </div>
       </section>
 
       <section className="landing-demo" aria-labelledby="demo-title">
         <div className="demo-copy">
-          <h2 id="demo-title">Cue answers<br />before you ask</h2>
-          <p>Click connect on the watch to connect over BLE.</p>
+          <h2 id="demo-title">{LANDING_COPY.headline}</h2>
+          <p>{LANDING_COPY.intro}</p>
+          <p className="demo-note"><a href={`${SITE.origin}/prompt.md`}>{ONBOARDING_POINTER}</a></p>
+          <details className="demo-info">
+            <summary>How Cue works</summary>
+            <p>{LANDING_COPY.overview}</p>
+            <p>{LANDING_COPY.privacy}</p>
+            <p>{LANDING_COPY.localMode} {LANDING_COPY.externalMode}</p>
+            <p>{LANDING_COPY.agentBoundary}</p>
+          </details>
           <p className="demo-watch-status" role="status">{watchStatus}</p>
           {connected
             ? <button className="primary-action" disabled={installing} onClick={() => installed ? navigateTo('/app') : void installOnWatch()}>
@@ -463,15 +472,15 @@ export default function Landing() {
     <section className="landing-statistics" ref={statisticsRef} aria-labelledby="statistics-title">
       <span className="section-snap-anchor" aria-hidden="true" />
       <div className="statistics-inner">
-        <h2 id="statistics-title">Statistics</h2>
-        <p>Request averages are shown with sample size and period. Public statistics show aggregates; opted-in request records are also stored on the server.</p>
-        <label className="statistics-filter">Filter by demo request
+        <h2 id="statistics-title">{LANDING_COPY.statisticsHeading}</h2>
+        <p>{LANDING_COPY.statisticsIntro}</p>
+        <label className="statistics-filter">{LANDING_COPY.statisticsFilter}
           <select value={selectedRequest} onChange={event => setSelectedRequest(event.target.value)}>
-            <option value="">All requests</option>
+            <option value="">{LANDING_COPY.allRequests}</option>
             {DEMO_SCENARIOS.map(request => <option key={request} value={request}>{request}</option>)}
           </select>
         </label>
-        {selectedRequest && <p>Showing only records whose original request exactly matches the selected demo request. Older records without request text are excluded.</p>}
+        {selectedRequest && <p>{LANDING_COPY.filteredStatistics}</p>}
         {globalBusy
           ? <p role="status">Loading global statistics…</p>
           : globalError
@@ -480,14 +489,15 @@ export default function Landing() {
         {localUsage && <StatisticsSummaryView title="Your browser (local only)" stats={localUsage} local filtered={Boolean(selectedRequest)} />}
 
         <div className="statistics-sharing">
+          <h3>Public telemetry</h3>
           <label>
             <input type="checkbox" checked={sharingEnabled} disabled={!database} onChange={event => void toggleSharing(event.target.checked)} />
-            Opt in to automatic public telemetry.
+            {LANDING_COPY.telemetryLabel}
           </label>
-          <p>Off by default. When enabled, Cue uploads the actual request text, including transcribed speech, together with execution mode, model names, timing, token and tool counts, completion status, and a random request ID. Request text may contain sensitive information; do not opt in if you do not want it stored. Requests over 100 KB are not shared.</p>
-          <p>Records are stored in the database until manually deleted and can be accessed by database administrators; the public statistics endpoint shows aggregates only. Responses, tool arguments, provider records, account details and browser identifiers are not included. Failed uploads retry; turning sharing off removes queued uploads but does not delete records already sent. No extra AI calls are made for statistics.</p>
+          <p>{LANDING_COPY.telemetryDetails}</p>
+          <p>{LANDING_COPY.telemetryStorage}</p>
           {sharingStatus && <p role="status">{sharingStatus}</p>}
-          <p>Global aggregates include opted-in records only. Use Refresh to fetch the latest public aggregate.</p>
+          <p>{LANDING_COPY.telemetryRefresh}</p>
           <button disabled={globalBusy} onClick={() => void loadGlobalUsage()}>Refresh public statistics</button>
         </div>
       </div>

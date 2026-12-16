@@ -53,7 +53,7 @@ export class BangleConnection {
   private incoming = new Uint8Array();
   private messages = new Map<number, { count: number; chunks: Map<number, Uint8Array>; timer: number }>();
   private seen = new Set<number>();
-  private pendingAcks = new Map<number, (received: boolean) => void>();
+  private pendingAcks = new Map<number, (received: boolean | Error) => void>();
   private pendingCapabilities = new Map<number, () => void>();
   private projectionSupported?: boolean;
   private projectionProbe?: Promise<boolean>;
@@ -159,6 +159,8 @@ export class BangleConnection {
   private clearConnection() {
     if (this.device && this.disconnectListener) this.device.removeEventListener('gattserverdisconnected', this.disconnectListener);
     if (this.notificationCharacteristic && this.notificationListener) this.notificationCharacteristic.removeEventListener('characteristicvaluechanged', this.notificationListener);
+    this.pendingAcks.forEach(resolve => resolve(new Error('Watch disconnected before acknowledging the result.')));
+    this.pendingAcks.clear();
     this.ready = false;
     this.device = undefined;
     this.characteristic = undefined;
@@ -369,7 +371,7 @@ export class BangleConnection {
     if (this.rawTestResolver) throw new Error('A raw BLE test is already in progress.');
     this.rawTestBuffer = '';
     let resolveRaw!: (received: boolean) => void;
-    const acknowledged = new Promise<boolean>(resolve => {
+    const acknowledged = new Promise<boolean | Error>(resolve => {
       resolveRaw = resolve;
       const timer = window.setTimeout(() => {
         this.rawTestResolver = undefined;
@@ -441,8 +443,8 @@ export class BangleConnection {
     const id = nextMessageId++ & 0xffff, count = Math.max(1, Math.ceil(bytes.length / chunkSize));
     const ackTimeoutMs = 10000 + count * 50;
     this.onDiagnostic?.(`Sending ${bytes.length} UTF-8 bytes as ${count} frame(s), id=${id}`);
-    let ackStatus: boolean | undefined;
-    const acknowledged = new Promise<boolean>(resolve => {
+    let ackStatus: boolean | Error | undefined;
+    const acknowledged = new Promise<boolean | Error>(resolve => {
       this.pendingAcks.set(id, received => {
         ackStatus = received;
         resolve(received);
@@ -468,6 +470,7 @@ export class BangleConnection {
           }),
         ]);
         if (timer !== undefined) window.clearTimeout(timer);
+        if (received instanceof Error) throw received;
         if (received === true) return;
         if (received === false) throw new Error('Watch rejected the result.');
         this.onDiagnostic?.(`ACK timeout for id=${id}`);

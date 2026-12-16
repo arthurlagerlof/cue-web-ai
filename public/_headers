@@ -4,3 +4,28 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+
+/app
+  X-Robots-Tag: noindex, nofollow
+
+/*.md
+  Cache-Control: public, max-age=300
+
+/llms.txt
+  Cache-Control: public, max-age=300
+
+/llms-full.txt
+  Cache-Control: public, max-age=300
+
+/prompt.md
+  Cache-Control: public, max-age=300
+
+/SKILL.md
+  Cache-Control: public, max-age=300
+
+/.well-known/agent-skills/*
+  Cache-Control: public, max-age=300
+
+/not-found.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: no-store

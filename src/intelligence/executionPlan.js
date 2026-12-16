@@ -1,4 +1,4 @@
-import { validateArguments } from './toolRegistry.js';
+import { toolDefinitionFingerprint, validateArguments } from './toolRegistry.js';
 import { validateFormats } from './argumentNormalization.js';
 
 export const PLAN_SCHEMA = 'cue.execution-plan';
@@ -50,6 +50,7 @@ function validateTransform(transform, path, add) {
 export function validateExecutionPlan(plan, registry, {
   maxOperations = MAX_PLAN_OPERATIONS,
   validateStaticArguments = false,
+  requireToolFingerprints = false,
 } = {}) {
   const errors = [];
   const add = (path, message) => errors.push(`${path}: ${message}`);
@@ -88,6 +89,13 @@ export function validateExecutionPlan(plan, registry, {
     if (!operationStatuses.has(operation.status)) add(`${path}.status`, 'unsupported operation status');
     if (typeof operation.requiresConfirmation !== 'boolean') add(`${path}.requiresConfirmation`, 'expected a boolean');
     const tool = registry?.get(operation.toolId);
+    if (tool && requireToolFingerprints && typeof operation.toolFingerprint !== 'string') {
+      add(`${path}.toolFingerprint`, 'is required when resuming an execution plan');
+    }
+    if (tool && operation.toolFingerprint !== undefined
+      && operation.toolFingerprint !== toolDefinitionFingerprint(tool)) {
+      add(`${path}.toolFingerprint`, 'does not match the current registered tool definition');
+    }
     if (tool && operation.requiresConfirmation !== (tool.confirmation === 'required')) add(`${path}.requiresConfirmation`, 'must match the registered tool confirmation policy');
 
     for (const [bindingIndex, binding] of (operation.inputBindings ?? []).entries()) {

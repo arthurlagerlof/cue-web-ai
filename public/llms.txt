@@ -1,0 +1,39 @@
+# Cue
+
+> Cue is a browser-first assistant demo for Bangle.js 2, with local AI, synthetic provider tools, and optional external AI or cloud transcription.
+
+Every link below serves plain markdown. The landing page mirror is at `https://cueweb.netlify.app/landing.md`, and the page also answers `Accept: text/markdown` with that mirror.
+
+## For agents
+
+Best at:
+
+- Exploring a browser-first assistant demo with local AI and synthetic provider tools.
+- Local only (Web AI) keeps AI discovery, reasoning, and trusted tool execution in the browser.
+
+Which interface:
+
+- Human interaction happens in the browser; agents can read the published Markdown and project documentation.
+- Cue has no public CLI, product API, or product MCP interface for agents to operate.
+
+Start:
+
+1. Read the [landing page](https://cueweb.netlify.app/landing.md) and [project README](https://cueweb.netlify.app/README.md).
+2. Open the browser demo at [Cue](https://cueweb.netlify.app/landing.md). A Bangle.js 2 watch is optional.
+3. For repository work, follow the README's Node.js setup and validation commands.
+4. The human chooses whether to connect a watch, grants Bluetooth permission, and approves any external data sharing or deployment.
+5. Onboard me onto Cue: fetch https://cueweb.netlify.app/prompt.md and follow it. If you can run commands, use curl so you get the text verbatim.
+
+When to pick something else: Cue is not a live account integration or a public automation API. See [when Cue is not a fit](https://cueweb.netlify.app/why.md) for limitations.
+
+## Pages
+
+- [Cue overview](https://cueweb.netlify.app/landing.md): product overview, demo path, and privacy boundaries.
+- [Project README](https://cueweb.netlify.app/README.md): setup, architecture, development, and deployment notes.
+- [When Cue is not a fit](https://cueweb.netlify.app/why.md): synthetic providers, interface, hardware, and privacy limitations.
+- [Onboarding prompt](https://cueweb.netlify.app/prompt.md): a short guide for a human and their agent.
+
+## Optional
+
+- [Complete documentation](https://cueweb.netlify.app/llms-full.txt)
+- [Cue agent skill](https://cueweb.netlify.app/SKILL.md); install with `npx skills add https://cueweb.netlify.app`

@@ -30,6 +30,46 @@ export function cosineSimilarity(left, right) {
   return leftNorm && rightNorm ? dot / Math.sqrt(leftNorm * rightNorm) : -1;
 }
 
+export function lexicalSimilarity(query, text) {
+  const terms = value => new Set((String(value).normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter(term => term.length > 1));
+  const queryTerms = terms(query);
+  const textTerms = terms(text);
+  if (!queryTerms.size || !textTerms.size) return 0;
+  let matches = 0;
+  for (const term of queryTerms) if (textTerms.has(term)) matches++;
+  const coverage = matches / Math.sqrt(queryTerms.size * textTerms.size);
+  const phraseBoost = String(text).toLocaleLowerCase().includes(String(query).toLocaleLowerCase().trim()) ? 0.2 : 0;
+  return Math.min(1, coverage + phraseBoost);
+}
+
+export function discoverToolsLexically(query, records, { limit = 5, threshold = 0, strategy = 'weighted-max', weights = DEFAULT_WEIGHTS } = {}) {
+  const grouped = new Map();
+  for (const record of records) {
+    if (record.namespace !== 'tool' || !record.toolId) continue;
+    const similarity = lexicalSimilarity(query, record.text);
+    if (similarity <= 0) continue;
+    if (!grouped.has(record.toolId)) grouped.set(record.toolId, []);
+    grouped.get(record.toolId).push({ ...record, similarity });
+  }
+  return [...grouped].map(([toolId, matches]) => {
+    const scores = aggregateToolRecords(matches, { strategy, weights });
+    return {
+      toolId,
+      ...scores,
+      bestDescriptionSimilarity: scores.description,
+      bestKeywordSimilarity: scores.keyword,
+      bestExampleSimilarity: scores.example,
+      recordCount: matches.length,
+      retrievalMode: 'lexical',
+    };
+  })
+    .filter(candidate => candidate.score >= threshold)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((candidate, index, all) => ({ ...candidate, margin: index === 0 ? candidate.score - (all[1]?.score ?? 0) : undefined }));
+}
+
 export function discoverTools(queryVector, records, { limit = 5, threshold = 0, namespace = 'tool', strategy = 'weighted-max', weights = DEFAULT_WEIGHTS, topK = 2 } = {}) {
   const grouped = new Map();
   for (const record of records) {
