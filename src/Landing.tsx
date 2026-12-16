@@ -79,7 +79,6 @@ const comparisonMetrics: Array<{
   { label: 'Response time', field: 'averageResponseMs', unit: 'ms', sample: mode => mode.requests },
   { label: 'Local inference time', field: 'averageLocalInferenceMs', unit: 'ms', sample: mode => mode.requests },
   { label: 'External AI latency per call', field: 'averageExternalCallLatencyMs', unit: 'ms', sample: mode => mode.externalCalls },
-  { label: 'Completion rate', field: 'completionRate', unit: '%', scale: 100, sample: mode => mode.requests },
   { label: 'Tool success rate', field: 'toolSuccessRate', unit: '%', scale: 100, sample: mode => mode.toolCalls },
   { label: 'Input tokens per request', field: 'averageInputTokens', unit: 'tokens', sample: mode => mode.tokenSampleSize },
   { label: 'Output tokens per request', field: 'averageOutputTokens', unit: 'tokens', sample: mode => mode.tokenSampleSize },
@@ -118,19 +117,18 @@ function StatisticsSummaryView({ title, stats, local = false, filtered = false }
     <dl className="statistics-highlights">
       <div><dt>Average external API calls / request</dt><dd>{formatAverage(stats.averageExternalApiCalls)}</dd></div>
       <div><dt>Average response time</dt><dd>{formatAverage(stats.averageResponseMs)} ms</dd></div>
-      <div><dt>Completion rate</dt><dd>{formatPercent(stats.completionRate === null ? null : stats.completionRate * 100)}</dd></div>
       <div><dt>Tool success rate</dt><dd>{formatPercent(stats.toolSuccessRate === null ? null : stats.toolSuccessRate * 100)}</dd></div>
     </dl>
     <ModeComparisons modes={stats.bySelectedMode} filtered={filtered} />
     <h4>Average timing by execution mode</h4>
     {stats.byMode.length
       ? <div className="statistics-table-wrap"><table className="statistics-table">
-        <thead><tr><th>Mode</th><th>Requests</th><th>Response</th><th>Local inference</th><th>External AI</th><th>Tools</th><th>Completion</th><th>Tool success</th></tr></thead>
+        <thead><tr><th>Mode</th><th>Requests</th><th>Response</th><th>Local inference</th><th>External AI</th><th>Tools</th><th>Tool success</th></tr></thead>
         <tbody>{stats.byMode.map(mode => <tr key={mode.mode}>
           <th scope="row">{mode.mode}</th><td>{mode.requests.toLocaleString()}</td>
           <td>{formatAverage(mode.averageResponseMs)} ms</td><td>{formatAverage(mode.averageLocalInferenceMs)} ms</td>
           <td>{formatAverage(mode.averageExternalAiMs)} ms</td><td>{formatAverage(mode.averageToolExecutionMs)} ms</td>
-          <td>{formatPercent(mode.completionRate * 100)}</td><td>{formatPercent(mode.toolSuccessRate === null ? null : mode.toolSuccessRate * 100)}</td>
+          <td>{formatPercent(mode.toolSuccessRate === null ? null : mode.toolSuccessRate * 100)}</td>
         </tr>)}</tbody>
       </table></div>
       : <p>No execution-mode samples yet.</p>}
