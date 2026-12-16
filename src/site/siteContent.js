@@ -4,7 +4,7 @@ export const SITE = Object.freeze({
   repositoryUrl: 'https://github.com/arthurlagerlof/cue-web-ai',
   repositoryBranch: 'main',
   name: 'Cue',
-  title: 'Cue: Browser-First Assistant for Bangle.js 2',
+  title: 'Cue',
   description: 'Cue is a browser-first assistant demo for Bangle.js 2, with local AI, synthetic provider tools, and optional external AI or cloud transcription.',
   logoPath: '/assets/cue_logo.png',
 });
