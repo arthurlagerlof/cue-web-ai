@@ -125,9 +125,6 @@ html:has(.landing) { scroll-snap-type: y mandatory; }
 .demo-copy { max-width: 540px; }
 .demo-copy h2, .statistics-inner h2 { margin: 0 0 18px; font-size: clamp(2.8rem, 6vw, 6rem); font-weight: 500; letter-spacing: -0.07em; line-height: 0.98; }
 .demo-copy > p { max-width: 34em; font-size: clamp(1rem, 1.5vw, 1.25rem); }
-.demo-info { max-width: 34em; font-size: 0.9rem; }
-.demo-info summary { cursor: pointer; font-weight: 600; }
-.demo-info p { margin: 10px 0; }
 .demo-watch-status { overflow-wrap: anywhere; }
 .demo-note { max-width: 34em; font-size: 0.9rem !important; overflow-wrap: anywhere; }
 .primary-action { margin-top: 6px; background: var(--cue-ink); color: var(--cue-paper); }

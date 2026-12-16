@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import watchAppSource from '../watch/bangle-app.js?raw';
 import watchIconSource from '../watch/app-icon.js?raw';
 import { navigateTo } from './navigation';
-import { LANDING_COPY, ONBOARDING_POINTER, SITE } from './site/siteContent.js';
+import { LANDING_COPY, SITE } from './site/siteContent.js';
 import { watch } from './services/watch';
 import { DEMO_SCENARIOS } from './demo/demoScenarios.js';
 import type { UserDatabase } from './storage/userDatabase';
@@ -428,14 +428,6 @@ export default function Landing() {
         <div className="demo-copy">
           <h2 id="demo-title">{LANDING_COPY.headline}</h2>
           <p>{LANDING_COPY.intro}</p>
-          <p className="demo-note"><a href={`${SITE.origin}/prompt.md`}>{ONBOARDING_POINTER}</a></p>
-          <details className="demo-info">
-            <summary>How Cue works</summary>
-            <p>{LANDING_COPY.overview}</p>
-            <p>{LANDING_COPY.privacy}</p>
-            <p>{LANDING_COPY.localMode} {LANDING_COPY.externalMode}</p>
-            <p>{LANDING_COPY.agentBoundary}</p>
-          </details>
           <p className="demo-watch-status" role="status">{watchStatus}</p>
           {connected
             ? <button className="primary-action" disabled={installing} onClick={() => installed ? navigateTo('/app') : void installOnWatch()}>

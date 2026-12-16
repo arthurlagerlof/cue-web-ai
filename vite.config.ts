@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { externalAiConfig, handleOpenRouterRequest } from './netlify/functions/openrouter.mjs';
 import { handleGlobalStats } from './netlify/functions/global-stats.mjs';
 import transcribe from './netlify/edge-functions/transcribe.js';
-import { LANDING_COPY, ONBOARDING_POINTER, SITE } from './src/site/siteContent.js';
+import { LANDING_COPY, SITE } from './src/site/siteContent.js';
 
 const csp = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 const isolationHeaders = {
@@ -57,7 +57,6 @@ function seoMetadata(): Plugin {
       <p>${description}</p>
       <h2>${escapeHtml(LANDING_COPY.headline)}</h2>
       <p>${escapeHtml(LANDING_COPY.intro)}</p>
-      <p><a href="${escapeHtml(new URL('/prompt.md', SITE.origin).href)}">${escapeHtml(ONBOARDING_POINTER)}</a></p>
       <p><a href="/landing.md">Read the Cue overview</a> or <a href="/README.md">read the project documentation</a>.</p>
     </main>`;
       return html

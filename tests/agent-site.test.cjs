@@ -56,7 +56,7 @@ test('onboarding pointer and safety rules stay consistent across surfaces', asyn
   assert.ok(publicReadme.includes(pointer));
   assert.ok(fs.readFileSync(path.join(publicDirectory, 'landing.md'), 'utf8').includes(pointer));
   assert.ok(fs.readFileSync(path.join(publicDirectory, 'llms.txt'), 'utf8').includes(pointer));
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'Landing.tsx'), 'utf8'), /ONBOARDING_POINTER/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'src', 'Landing.tsx'), 'utf8'), /ONBOARDING_POINTER|How Cue works/);
   assert.match(prompt, /I sent you here to onboard me onto Cue/);
 
   const promptRules = prompt.split('## Always\n')[1].trim();
